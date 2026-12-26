@@ -1,44 +1,52 @@
 // Ported with permission from keir.is/revving by @probabletrain (https://x.com/probabletrain).
 // One call to EngineSynth.process() renders a block: engine, driveline, pipes, induction, room.
-function mapRpm(l, i, e) {
-  if (l <= 0) {
+function mapRpm(rpm, fromParams, toParams) {
+  if (rpm <= 0) {
     return 0;
   }
-  if (l < i.idleRpm) {
-    return (l * e.idleRpm) / i.idleRpm;
+  if (rpm < fromParams.idleRpm) {
+    return (rpm * toParams.idleRpm) / fromParams.idleRpm;
   }
-  let t = (l - i.idleRpm) / Math.max(1, i.redline - i.idleRpm);
-  return e.idleRpm + t * (e.redline - e.idleRpm);
+  let fraction = (rpm - fromParams.idleRpm) / Math.max(1, fromParams.redline - fromParams.idleRpm);
+  return toParams.idleRpm + fraction * (toParams.redline - toParams.idleRpm);
 }
 const DEG = Math.PI / 180;
 const SPEED_OF_SOUND = 343;
 const STRAIGHT = 200;
 const TURN_RADIUS = 60;
 const TRACK_LENGTH = 2 * STRAIGHT + 2 * Math.PI * TURN_RADIUS;
-function trackPoint(l) {
-  let i = STRAIGHT;
-  let e = TURN_RADIUS;
-  let t = i / 2;
-  let n = Math.PI * e;
-  let r = l % TRACK_LENGTH;
-  if (r < 0) {
-    r += TRACK_LENGTH;
+function trackPoint(distance) {
+  let straight = STRAIGHT;
+  let radius = TURN_RADIUS;
+  let halfStraight = straight / 2;
+  let arcLength = Math.PI * radius;
+  let along = distance % TRACK_LENGTH;
+  if (along < 0) {
+    along += TRACK_LENGTH;
   }
-  if (r < i) {
-    return { x: -t + r, y: 0, h: 0 };
+  if (along < straight) {
+    return { x: -halfStraight + along, y: 0, h: 0 };
   }
-  r -= i;
-  if (r < n) {
-    let h = r / e;
-    return { x: t + e * Math.sin(h), y: -e + e * Math.cos(h), h: -h };
+  along -= straight;
+  if (along < arcLength) {
+    let angle = along / radius;
+    return {
+      x: halfStraight + radius * Math.sin(angle),
+      y: -radius + radius * Math.cos(angle),
+      h: -angle,
+    };
   }
-  r -= n;
-  if (r < i) {
-    return { x: t - r, y: -2 * e, h: Math.PI };
+  along -= arcLength;
+  if (along < straight) {
+    return { x: halfStraight - along, y: -2 * radius, h: Math.PI };
   }
-  r -= i;
-  let o = r / e;
-  return { x: -t - e * Math.sin(o), y: -e - e * Math.cos(o), h: Math.PI - o };
+  along -= straight;
+  let angle = along / radius;
+  return {
+    x: -halfStraight - radius * Math.sin(angle),
+    y: -radius - radius * Math.cos(angle),
+    h: Math.PI - angle,
+  };
 }
 const EVO = 135;
 const EVO_ROTARY = 112;
@@ -61,36 +69,36 @@ const POP_TO_PIPE = 0.25;
 const POP_GAIN = 2.4;
 const DUCK_DEPTH = 0.55;
 const BALANCE_RANGE = (Math.pow(10, 8 / 20) - 1) / (Math.pow(10, 8 / 20) + 1);
-function clamp(l, i, e) {
-  return l < i ? i : l > e ? e : l;
+function clamp(value, min, max) {
+  return value < min ? min : value > max ? max : value;
 }
-function intakeLift(l, i, e) {
-  if (l < i || l >= e) {
+function intakeLift(angle, open, close) {
+  if (angle < open || angle >= close) {
     return 0;
   }
-  let t = Math.sin((Math.PI * (l - i)) / (e - i));
-  return t * t;
+  let sine = Math.sin((Math.PI * (angle - open)) / (close - open));
+  return sine * sine;
 }
-function exhaustLift(l, i = 14, e = EVO) {
-  if (l < e || l >= EXHAUST_CLOSE) {
+function exhaustLift(angle, ramp = 14, open = EVO) {
+  if (angle < open || angle >= EXHAUST_CLOSE) {
     return 0;
   }
-  let t = (l - e) / i;
-  if (t < 1) {
-    return t * t * (3 - 2 * t);
+  let rise = (angle - open) / ramp;
+  if (rise < 1) {
+    return rise * rise * (3 - 2 * rise);
   }
-  let n = (EXHAUST_CLOSE - l) / 70;
-  return n < 1 ? n * n * (3 - 2 * n) : 1;
+  let fall = (EXHAUST_CLOSE - angle) / 70;
+  return fall < 1 ? fall * fall * (3 - 2 * fall) : 1;
 }
-function expansion(l) {
-  return Math.pow(1 + 4.5 * (1 - Math.cos(l * DEG)), -1.3);
+function expansion(angle) {
+  return Math.pow(1 + 4.5 * (1 - Math.cos(angle * DEG)), -1.3);
 }
 const TORQUE_NORM = (() => {
-  let l = 0;
+  let sum = 0;
   for (let i = 0; i < 180; i++) {
-    l += expansion(i + 0.5) * Math.sin((i + 0.5) * DEG);
+    sum += expansion(i + 0.5) * Math.sin((i + 0.5) * DEG);
   }
-  return l / 720;
+  return sum / 720;
 })();
 class Pipe {
   constructor() {
@@ -102,26 +110,26 @@ class Pipe {
     this.lp = 0;
     this.lpCoef = 0.5;
   }
-  set(i, e, t) {
-    this.len = clamp(i, 2, 8e3);
+  set(length, feedback, lpCoef) {
+    this.len = clamp(length, 2, 8e3);
     this.delay = this.len;
-    this.fb = e;
-    this.lpCoef = t;
+    this.fb = feedback;
+    this.lpCoef = lpCoef;
   }
-  stretch(i) {
-    this.delay = clamp(this.len * i, 2, 8e3);
+  stretch(factor) {
+    this.delay = clamp(this.len * factor, 2, 8e3);
   }
-  process(i) {
-    let e = this.w - this.delay;
-    let t = Math.floor(e);
-    let n = e - t;
-    let r = this.buf[(t + 8192) & 8191];
-    let o = this.buf[(t + 8193) & 8191];
-    let h = r + (o - r) * n;
-    this.lp += this.lpCoef * (h - this.lp);
-    this.buf[this.w] = i + this.fb * this.lp;
+  process(input) {
+    let readPos = this.w - this.delay;
+    let index = Math.floor(readPos);
+    let frac = readPos - index;
+    let s0 = this.buf[(index + 8192) & 8191];
+    let s1 = this.buf[(index + 8193) & 8191];
+    let output = s0 + (s1 - s0) * frac;
+    this.lp += this.lpCoef * (output - this.lp);
+    this.buf[this.w] = input + this.fb * this.lp;
     this.w = (this.w + 1) & 8191;
-    return h;
+    return output;
   }
 }
 class Noise {
@@ -129,11 +137,11 @@ class Noise {
     this.s = 2654435769;
   }
   next() {
-    let i = this.s;
-    i ^= i << 13;
-    i ^= i >>> 17;
-    i ^= i << 5;
-    this.s = i >>> 0;
+    let state = this.s;
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    this.s = state >>> 0;
     return (this.s / 4294967296) * 2 - 1;
   }
 }
@@ -147,45 +155,45 @@ class Biquad {
     this.z1 = 0;
     this.z2 = 0;
   }
-  setLowpass(i, e, t) {
-    let n = (2 * Math.PI * e) / i;
-    let r = Math.cos(n);
-    let o = Math.sin(n) / (2 * t);
-    let h = 1 + o;
-    this.b0 = (1 - r) / 2 / h;
-    this.b1 = (1 - r) / h;
+  setLowpass(fs, freq, q) {
+    let w0 = (2 * Math.PI * freq) / fs;
+    let cosW0 = Math.cos(w0);
+    let alpha = Math.sin(w0) / (2 * q);
+    let a0 = 1 + alpha;
+    this.b0 = (1 - cosW0) / 2 / a0;
+    this.b1 = (1 - cosW0) / a0;
     this.b2 = this.b0;
-    this.a1 = (-2 * r) / h;
-    this.a2 = (1 - o) / h;
+    this.a1 = (-2 * cosW0) / a0;
+    this.a2 = (1 - alpha) / a0;
   }
-  setPeak(i, e, t, n) {
-    let r = Math.pow(10, n / 40);
-    let o = (2 * Math.PI * e) / i;
-    let h = Math.cos(o);
-    let f = Math.sin(o) / (2 * t);
-    let k = 1 + f / r;
-    this.b0 = (1 + f * r) / k;
-    this.b1 = (-2 * h) / k;
-    this.b2 = (1 - f * r) / k;
-    this.a1 = (-2 * h) / k;
-    this.a2 = (1 - f / r) / k;
+  setPeak(fs, freq, q, gainDb) {
+    let amp = Math.pow(10, gainDb / 40);
+    let w0 = (2 * Math.PI * freq) / fs;
+    let cosW0 = Math.cos(w0);
+    let alpha = Math.sin(w0) / (2 * q);
+    let a0 = 1 + alpha / amp;
+    this.b0 = (1 + alpha * amp) / a0;
+    this.b1 = (-2 * cosW0) / a0;
+    this.b2 = (1 - alpha * amp) / a0;
+    this.a1 = (-2 * cosW0) / a0;
+    this.a2 = (1 - alpha / amp) / a0;
   }
-  setBandpass(i, e, t) {
-    let n = (2 * Math.PI * e) / i;
-    let r = Math.cos(n);
-    let o = Math.sin(n) / (2 * t);
-    let h = 1 + o;
-    this.b0 = o / h;
+  setBandpass(fs, freq, q) {
+    let w0 = (2 * Math.PI * freq) / fs;
+    let cosW0 = Math.cos(w0);
+    let alpha = Math.sin(w0) / (2 * q);
+    let a0 = 1 + alpha;
+    this.b0 = alpha / a0;
     this.b1 = 0;
-    this.b2 = -o / h;
-    this.a1 = (-2 * r) / h;
-    this.a2 = (1 - o) / h;
+    this.b2 = -alpha / a0;
+    this.a1 = (-2 * cosW0) / a0;
+    this.a2 = (1 - alpha) / a0;
   }
-  process(i) {
-    let e = this.b0 * i + this.z1;
-    this.z1 = this.b1 * i - this.a1 * e + this.z2;
-    this.z2 = this.b2 * i - this.a2 * e;
-    return e;
+  process(input) {
+    let output = this.b0 * input + this.z1;
+    this.z1 = this.b1 * input - this.a1 * output + this.z2;
+    this.z2 = this.b2 * input - this.a2 * output;
+    return output;
   }
 }
 const MAX_CRACKS = 8;
@@ -212,74 +220,79 @@ class Bang {
     this.kT = new Float64Array(MAX_CRACKS);
     this.rng = new Noise();
   }
-  start(i, e, t, n, r, o) {
+  start(fs, size, thump, params, rand, startAt) {
     this.active = true;
     this.t = 0;
-    let h = t / (t + 2);
-    let f = clamp(Math.round(n.popSub * (0.3 + 0.6 * e + 0.6 * r())), 1, MAX_CRACKS);
-    this.n = f;
-    let k = n.popSpread * 0.001 * i;
-    let I = Math.max(0.2, n.popPitch);
-    let D = r();
-    let _ = (v) => 1 - Math.exp((-2 * Math.PI * Math.min(v, i * 0.4)) / i);
-    let u = o;
-    for (let v = 0; v < f; v++) {
-      let c = v === 0 ? 1 : 0.3 + 0.6 * r();
-      let B = h * c;
-      let V = clamp(e * c * (0.7 + 0.6 * r()), 0.03, 1);
-      this.at[v] = u;
-      u += Math.round(k * (0.35 + 1.3 * r()));
-      this.amp[v] = B;
-      this.hold[v] = ((0.0012 + 0.009 * V) * i) / Math.sqrt(I);
-      this.kFall[v] = Math.exp(-1 / ((9e-4 + 0.0022 * V) * i));
-      this.env[v] = 0;
-      this.tear[v] = 2.5 + 5 * B * n.popCrack;
-      this.kHi[v] = _((1500 + 3e3 * D * D) * I * Math.max(0.1, n.popBright));
-      this.kLo[v] = _((160 + 260 * (1 - V)) * I);
-      this.hi[v] = 0;
-      this.hi2[v] = 0;
-      this.lo[v] = 0;
-      this.out[v] = 0;
-      this.heave[v] = B * (0.7 + 0.8 * V) * n.popWhump;
-      this.kT[v] = I / ((9e-4 + 0.0012 * V) * i);
+    let peak = thump / (thump + 2);
+    let count = clamp(Math.round(params.popSub * (0.3 + 0.6 * size + 0.6 * rand())), 1, MAX_CRACKS);
+    this.n = count;
+    let spread = params.popSpread * 0.001 * fs;
+    let pitch = Math.max(0.2, params.popPitch);
+    let brightness = rand();
+    let onePole = (freq) => 1 - Math.exp((-2 * Math.PI * Math.min(freq, fs * 0.4)) / fs);
+    let at = startAt;
+    for (let i = 0; i < count; i++) {
+      let scale = i === 0 ? 1 : 0.3 + 0.6 * rand();
+      let amp = peak * scale;
+      let crackSize = clamp(size * scale * (0.7 + 0.6 * rand()), 0.03, 1);
+      this.at[i] = at;
+      at += Math.round(spread * (0.35 + 1.3 * rand()));
+      this.amp[i] = amp;
+      this.hold[i] = ((0.0012 + 0.009 * crackSize) * fs) / Math.sqrt(pitch);
+      this.kFall[i] = Math.exp(-1 / ((9e-4 + 0.0022 * crackSize) * fs));
+      this.env[i] = 0;
+      this.tear[i] = 2.5 + 5 * amp * params.popCrack;
+      this.kHi[i] = onePole(
+        (1500 + 3e3 * brightness * brightness) * pitch * Math.max(0.1, params.popBright),
+      );
+      this.kLo[i] = onePole((160 + 260 * (1 - crackSize)) * pitch);
+      this.hi[i] = 0;
+      this.hi2[i] = 0;
+      this.lo[i] = 0;
+      this.out[i] = 0;
+      this.heave[i] = amp * (0.7 + 0.8 * crackSize) * params.popWhump;
+      this.kT[i] = pitch / ((9e-4 + 0.0012 * crackSize) * fs);
     }
-    this.bank = r() < 0.5 ? 0 : 1;
-    this.end = u + Math.round(0.08 * i);
+    this.bank = rand() < 0.5 ? 0 : 1;
+    this.end = at + Math.round(0.08 * fs);
   }
   process() {
-    let i = this.t++;
-    let e = 0;
-    for (let t = 0; t < this.n; t++) {
-      let n = i - this.at[t];
-      if (n < 0) {
+    let now = this.t++;
+    let sum = 0;
+    for (let i = 0; i < this.n; i++) {
+      let age = now - this.at[i];
+      if (age < 0) {
         continue;
       }
-      let r = this.rng.next();
-      if (n < this.hold[t]) {
-        this.env[t] = 1;
+      let noise = this.rng.next();
+      if (age < this.hold[i]) {
+        this.env[i] = 1;
       } else {
-        this.env[t] *= this.kFall[t];
+        this.env[i] *= this.kFall[i];
       }
-      this.hi[t] += this.kHi[t] * (r - this.hi[t]);
-      this.hi2[t] += this.kHi[t] * (this.hi[t] - this.hi2[t]);
-      this.lo[t] += this.kLo[t] * (this.hi2[t] - this.lo[t]);
-      let o = this.env[t];
-      let h = o > 1e-4 ? Math.tanh((this.hi2[t] - this.lo[t]) * this.tear[t] * o) : 0;
-      this.out[t] += this.kHi[t] * (h - this.out[t]);
-      let f = (n - 0.8 * this.hold[t]) * this.kT[t];
-      let k = n < 24 ? (1 - n / 24) * this.amp[t] : 0;
-      let I = f > 0 && f < 20 ? this.heave[t] * 1.6 * Math.sin(f) * Math.exp(-0.32 * f) : 0;
-      e += this.amp[t] * 1.4 * this.out[t] + I + 0.6 * k;
+      this.hi[i] += this.kHi[i] * (noise - this.hi[i]);
+      this.hi2[i] += this.kHi[i] * (this.hi[i] - this.hi2[i]);
+      this.lo[i] += this.kLo[i] * (this.hi2[i] - this.lo[i]);
+      let env = this.env[i];
+      let crack = env > 1e-4 ? Math.tanh((this.hi2[i] - this.lo[i]) * this.tear[i] * env) : 0;
+      this.out[i] += this.kHi[i] * (crack - this.out[i]);
+      let heavePhase = (age - 0.8 * this.hold[i]) * this.kT[i];
+      let click = age < 24 ? (1 - age / 24) * this.amp[i] : 0;
+      let heave =
+        heavePhase > 0 && heavePhase < 20
+          ? this.heave[i] * 1.6 * Math.sin(heavePhase) * Math.exp(-0.32 * heavePhase)
+          : 0;
+      sum += this.amp[i] * 1.4 * this.out[i] + heave + 0.6 * click;
     }
-    if (i > this.end) {
+    if (now > this.end) {
       this.active = false;
     }
-    return e;
+    return sum;
   }
 }
 class PopReport {
-  constructor(i) {
-    this.fs = i;
+  constructor(fs) {
+    this.fs = fs;
     this.pipe = [new Pipe(), new Pipe()];
     this.body = [new Biquad(), new Biquad()];
     this.muf = [0, 0];
@@ -291,41 +304,41 @@ class PopReport {
     this.l = 0;
     this.r = 0;
     this.tail = new Float32Array(2);
-    this.outdoors = new OutdoorEcho(i);
-    this.groundAt = Math.round(0.0029 * i);
+    this.outdoors = new OutdoorEcho(fs);
+    this.groundAt = Math.round(0.0029 * fs);
   }
-  set(i) {
-    this.outdoors.set(i.popEchoDist);
-    let e = 1 - Math.exp((-2 * Math.PI * 1800) / this.fs);
-    for (let t = 0; t < 2; t++) {
-      let n = (i.collectorLength + i.tailLength) * (t ? 1.035 : 1);
-      this.pipe[t].set((2 * n * this.fs) / SPEED_OF_SOUND, -0.4, e);
-      this.body[t].setBandpass(this.fs, (t ? 92 : 98) * i.popPitch, 0.9);
+  set(params) {
+    this.outdoors.set(params.popEchoDist);
+    let lpCoef = 1 - Math.exp((-2 * Math.PI * 1800) / this.fs);
+    for (let side = 0; side < 2; side++) {
+      let length = (params.collectorLength + params.tailLength) * (side ? 1.035 : 1);
+      this.pipe[side].set((2 * length * this.fs) / SPEED_OF_SOUND, -0.4, lpCoef);
+      this.body[side].setBandpass(this.fs, (side ? 92 : 98) * params.popPitch, 0.9);
     }
   }
   wake() {
     this.live = Math.round(2.5 * this.fs);
   }
-  process(i, e, t, n) {
+  process(popL, popR, params, muffler) {
     if (this.live <= 0) {
       return false;
     }
     this.live--;
-    let r = (I, D) => {
-      let _ = this.pipe[D].process(I);
-      let u = I + 0.3 * _ + 1.5 * t.popWhump * this.body[D].process(I);
-      this.muf[D] += (0.85 - 0.72 * n) * (u - this.muf[D]);
-      return this.muf[D] * (1 - 0.6 * n);
+    let shape = (input, side) => {
+      let piped = this.pipe[side].process(input);
+      let raw = input + 0.3 * piped + 1.5 * params.popWhump * this.body[side].process(input);
+      this.muf[side] += (0.85 - 0.72 * muffler) * (raw - this.muf[side]);
+      return this.muf[side] * (1 - 0.6 * muffler);
     };
-    let o = r(i, 0);
-    let h = t.banks > 1 ? r(e, 1) : o;
-    let f = (o + h) * 0.5;
-    this.ground[this.gi] = f;
-    let k = this.ground[(this.gi - this.groundAt + 1024) & 1023];
+    let left = shape(popL, 0);
+    let right = params.banks > 1 ? shape(popR, 1) : left;
+    let mono = (left + right) * 0.5;
+    this.ground[this.gi] = mono;
+    let reflection = this.ground[(this.gi - this.groundAt + 1024) & 1023];
     this.gi = (this.gi + 1) & 1023;
-    this.l = o * 0.7 + h * 0.3 + k * 0.35;
-    this.r = o * 0.3 + h * 0.7 + k * 0.35;
-    this.outdoors.process(f, this.tail);
+    this.l = left * 0.7 + right * 0.3 + reflection * 0.35;
+    this.r = left * 0.3 + right * 0.7 + reflection * 0.35;
+    this.outdoors.process(mono, this.tail);
     return true;
   }
 }
@@ -345,84 +358,88 @@ class ExhaustChain {
     this.tailLen = 100;
     this.chamberGain = 0.5;
   }
-  set(i, e, t) {
-    let n = (o) => (2 * o * i) / SPEED_OF_SOUND;
-    let r = (o) => 1 - Math.exp((-2 * Math.PI * o) / i);
-    this.collector.set(n(e.collectorLength * t), -0.45, r(4500));
-    this.mufflerTube.set(n(e.chamber * t), 0.6, r(2500));
-    this.airCoef = r(5e3);
-    this.radCoef = r(150);
-    this.tailLen = n(e.tailLength * t);
-    this.chamberGain = e.chamberGain;
-    this.setMuffler(i, e.muffler);
+  set(fs, params, scale) {
+    let delayFor = (meters) => (2 * meters * fs) / SPEED_OF_SOUND;
+    let onePole = (freq) => 1 - Math.exp((-2 * Math.PI * freq) / fs);
+    this.collector.set(delayFor(params.collectorLength * scale), -0.45, onePole(4500));
+    this.mufflerTube.set(delayFor(params.chamber * scale), 0.6, onePole(2500));
+    this.airCoef = onePole(5e3);
+    this.radCoef = onePole(150);
+    this.tailLen = delayFor(params.tailLength * scale);
+    this.chamberGain = params.chamberGain;
+    this.setMuffler(fs, params.muffler);
   }
-  stretch(i) {
-    this.collector.stretch(i);
-    this.mufflerTube.stretch(i);
-    this.tail.stretch(i);
+  stretch(factor) {
+    this.collector.stretch(factor);
+    this.mufflerTube.stretch(factor);
+    this.tail.stretch(factor);
   }
-  setMuffler(i, e) {
-    let t = (n) => 1 - Math.exp((-2 * Math.PI * n) / i);
-    this.tail.set(this.tailLen, -0.38, t(5e3 - 2500 * e));
-    this.mufLpCoef = t(1e4 - 7500 * e);
-    this.muffler = e;
+  setMuffler(fs, muffler) {
+    let onePole = (freq) => 1 - Math.exp((-2 * Math.PI * freq) / fs);
+    this.tail.set(this.tailLen, -0.38, onePole(5e3 - 2500 * muffler));
+    this.mufLpCoef = onePole(1e4 - 7500 * muffler);
+    this.muffler = muffler;
   }
-  process(i, e) {
-    let t = this.collector.process(i);
-    this.mufLp += this.mufLpCoef * (t - this.mufLp);
-    let n = this.mufflerTube.process(this.mufLp);
-    let r = t + this.chamberGain * n + this.muffler * (0.5 * this.mufLp - t);
-    let o = this.tail.process(r);
-    let h = o + (1.4 + 2 * e) * (o - this.prev);
-    this.prev = o;
-    let f = 1.6 + 1.4 * (1 - this.muffler);
-    let k = h * f;
-    let I = 2.2;
-    let D = k > 0 ? I * Math.tanh(k / I) : (I * Math.tanh((k * 0.7) / I)) / 0.7;
-    this.air += this.airCoef * (D - this.air);
+  process(input, load) {
+    let collected = this.collector.process(input);
+    this.mufLp += this.mufLpCoef * (collected - this.mufLp);
+    let chamber = this.mufflerTube.process(this.mufLp);
+    let mufflerOut =
+      collected + this.chamberGain * chamber + this.muffler * (0.5 * this.mufLp - collected);
+    let tailOut = this.tail.process(mufflerOut);
+    let emphasized = tailOut + (1.4 + 2 * load) * (tailOut - this.prev);
+    this.prev = tailOut;
+    let drive = 1.6 + 1.4 * (1 - this.muffler);
+    let driven = emphasized * drive;
+    let ceiling = 2.2;
+    let saturated =
+      driven > 0
+        ? ceiling * Math.tanh(driven / ceiling)
+        : (ceiling * Math.tanh((driven * 0.7) / ceiling)) / 0.7;
+    this.air += this.airCoef * (saturated - this.air);
     this.radLp += this.radCoef * (this.air - this.radLp);
     return (this.air - this.radLp) * (0.55 - 0.22 * this.muffler) * (1 - 0.55 * this.muffler);
   }
 }
 class Allpass {
-  constructor(i, e, t = 8192) {
-    this.len = i;
-    this.k = e;
+  constructor(length, gain, size = 8192) {
+    this.len = length;
+    this.k = gain;
     this.buf = null;
     this.w = 0;
-    this.buf = new Float32Array(t);
+    this.buf = new Float32Array(size);
   }
-  process(i) {
-    let e = (this.w - this.len + this.buf.length) % this.buf.length;
-    let t = this.buf[e];
-    let n = i - this.k * t;
-    this.buf[this.w] = n;
+  process(input) {
+    let readIndex = (this.w - this.len + this.buf.length) % this.buf.length;
+    let delayed = this.buf[readIndex];
+    let stored = input - this.k * delayed;
+    this.buf[this.w] = stored;
     this.w = (this.w + 1) % this.buf.length;
-    return t + this.k * n;
+    return delayed + this.k * stored;
   }
 }
 class ModDelay {
-  constructor(i, e, t, n, r) {
-    this.len = i;
-    this.depth = e;
-    this.rate = t;
-    this.fs = r;
+  constructor(length, depth, rate, phase, fs) {
+    this.len = length;
+    this.depth = depth;
+    this.rate = rate;
+    this.fs = fs;
     this.buf = new Float32Array(16384);
     this.w = 0;
     this.ph = null;
-    this.ph = n;
+    this.ph = phase;
   }
-  write(i) {
-    this.buf[this.w] = i;
+  write(input) {
+    this.buf[this.w] = input;
     this.w = (this.w + 1) & 16383;
   }
-  tap(i) {
-    let e = this.w - i;
-    let t = Math.floor(e);
-    let n = e - t;
-    let r = this.buf[(t + 16384) & 16383];
-    let o = this.buf[(t + 16385) & 16383];
-    return r + (o - r) * n;
+  tap(delay) {
+    let readPos = this.w - delay;
+    let index = Math.floor(readPos);
+    let frac = readPos - index;
+    let s0 = this.buf[(index + 16384) & 16383];
+    let s1 = this.buf[(index + 16385) & 16383];
+    return s0 + (s1 - s0) * frac;
   }
   read() {
     this.ph += (this.rate / this.fs) * 2 * Math.PI;
@@ -433,7 +450,7 @@ class ModDelay {
   }
 }
 class TunnelReverb {
-  constructor(i) {
+  constructor(fs) {
     this.preLen = null;
     this.pre = null;
     this.in1 = null;
@@ -457,113 +474,117 @@ class TunnelReverb {
     this.tapsL = null;
     this.tapsR = null;
     this.out = [0, 0];
-    let e = (t) => (t * i) / 1e3;
-    this.preLen = Math.round(e(12));
-    this.pre = new ModDelay(this.preLen, 0, 0, 0, i);
-    this.in1 = new Allpass(Math.round(e(4.77)), 0.5);
-    this.in2 = new Allpass(Math.round(e(3.6)), 0.5);
-    this.apA = new Allpass(Math.round(e(22.6)), -0.6);
-    this.apB = new Allpass(Math.round(e(30.5)), -0.6);
-    this.dA = new ModDelay(e(149.6), e(0.6), 0.7, 0, i);
-    this.dB = new ModDelay(e(125), e(0.6), 0.9, 2.1, i);
-    this.ap2A = new Allpass(Math.round(e(60.5)), 0.5);
-    this.ap2B = new Allpass(Math.round(e(89.2)), 0.5);
-    this.d2A = new ModDelay(e(106.3), e(0.4), 1.1, 1, i);
-    this.d2B = new ModDelay(e(141.7), e(0.4), 0.55, 3.3, i);
-    this.lpCoef = 1 - Math.exp((-2 * Math.PI * 4200) / i);
-    this.flutter = new ModDelay(e(26.4), e(0.15), 0.3, 0.5, i);
-    this.flCoef = 1 - Math.exp((-2 * Math.PI * 1800) / i);
-    this.slap = [e(17), e(31), e(44)].map(Math.round);
-    this.tapsL = [e(8.9), e(99.8), e(64.2), e(67), e(6.3), e(35.8)].map(Math.round);
-    this.tapsR = [e(11.8), e(121.7), e(41.3), e(89.7), e(70.9), e(11.2)].map(Math.round);
+    let ms = (millis) => (millis * fs) / 1e3;
+    this.preLen = Math.round(ms(12));
+    this.pre = new ModDelay(this.preLen, 0, 0, 0, fs);
+    this.in1 = new Allpass(Math.round(ms(4.77)), 0.5);
+    this.in2 = new Allpass(Math.round(ms(3.6)), 0.5);
+    this.apA = new Allpass(Math.round(ms(22.6)), -0.6);
+    this.apB = new Allpass(Math.round(ms(30.5)), -0.6);
+    this.dA = new ModDelay(ms(149.6), ms(0.6), 0.7, 0, fs);
+    this.dB = new ModDelay(ms(125), ms(0.6), 0.9, 2.1, fs);
+    this.ap2A = new Allpass(Math.round(ms(60.5)), 0.5);
+    this.ap2B = new Allpass(Math.round(ms(89.2)), 0.5);
+    this.d2A = new ModDelay(ms(106.3), ms(0.4), 1.1, 1, fs);
+    this.d2B = new ModDelay(ms(141.7), ms(0.4), 0.55, 3.3, fs);
+    this.lpCoef = 1 - Math.exp((-2 * Math.PI * 4200) / fs);
+    this.flutter = new ModDelay(ms(26.4), ms(0.15), 0.3, 0.5, fs);
+    this.flCoef = 1 - Math.exp((-2 * Math.PI * 1800) / fs);
+    this.slap = [ms(17), ms(31), ms(44)].map(Math.round);
+    this.tapsL = [ms(8.9), ms(99.8), ms(64.2), ms(67), ms(6.3), ms(35.8)].map(Math.round);
+    this.tapsR = [ms(11.8), ms(121.7), ms(41.3), ms(89.7), ms(70.9), ms(11.2)].map(Math.round);
   }
-  process(i, e) {
-    this.pre.write(i);
-    let t = this.pre.tap(this.preLen);
-    let n = this.flutter.read();
-    this.flLp += this.flCoef * (n - this.flLp);
-    this.flutter.write(t * 0.6 + this.flLp * 0.62);
-    let r = 0;
-    let o = 0;
-    for (let B = 0; B < 3; B++) {
-      let V = this.pre.tap(this.slap[B]);
-      r += V * (B === 1 ? 0.3 : 0.45);
-      o += V * (B === 1 ? 0.45 : 0.3);
+  process(input, out) {
+    this.pre.write(input);
+    let predelayed = this.pre.tap(this.preLen);
+    let flutter = this.flutter.read();
+    this.flLp += this.flCoef * (flutter - this.flLp);
+    this.flutter.write(predelayed * 0.6 + this.flLp * 0.62);
+    let slapL = 0;
+    let slapR = 0;
+    for (let i = 0; i < 3; i++) {
+      let slap = this.pre.tap(this.slap[i]);
+      slapL += slap * (i === 1 ? 0.3 : 0.45);
+      slapR += slap * (i === 1 ? 0.45 : 0.3);
     }
-    let h = this.in2.process(this.in1.process(t + this.flLp * 0.5));
-    let f = h + this.d2B.read() * this.decay;
-    let k = h + this.d2A.read() * this.decay;
-    let I = this.apA.process(f);
-    this.dA.write(I);
+    let diffused = this.in2.process(this.in1.process(predelayed + this.flLp * 0.5));
+    let loopInA = diffused + this.d2B.read() * this.decay;
+    let loopInB = diffused + this.d2A.read() * this.decay;
+    let apOutA = this.apA.process(loopInA);
+    this.dA.write(apOutA);
     this.lpA += this.lpCoef * (this.dA.read() - this.lpA);
-    let D = this.ap2A.process(this.lpA * this.decay);
-    this.d2A.write(D);
-    let _ = this.apB.process(k);
-    this.dB.write(_);
+    let ap2OutA = this.ap2A.process(this.lpA * this.decay);
+    this.d2A.write(ap2OutA);
+    let apOutB = this.apB.process(loopInB);
+    this.dB.write(apOutB);
     this.lpB += this.lpCoef * (this.dB.read() - this.lpB);
-    let u = this.ap2B.process(this.lpB * this.decay);
-    this.d2B.write(u);
-    let v =
+    let ap2OutB = this.ap2B.process(this.lpB * this.decay);
+    this.d2B.write(ap2OutB);
+    let wetL =
       this.dA.tap(this.tapsL[0]) +
       this.dA.tap(this.tapsL[1]) -
       this.d2A.tap(this.tapsL[2]) +
       this.dB.tap(this.tapsL[3]) -
       this.d2B.tap(this.tapsL[4]) -
       this.d2B.tap(this.tapsL[5]);
-    let c =
+    let wetR =
       this.dB.tap(this.tapsR[0]) +
       this.dB.tap(this.tapsR[1]) -
       this.d2B.tap(this.tapsR[2]) +
       this.dA.tap(this.tapsR[3]) -
       this.d2A.tap(this.tapsR[4]) -
       this.d2A.tap(this.tapsR[5]);
-    e[0] = r * 0.9 + this.flLp * 0.8 + v * 0.6;
-    e[1] = o * 0.9 + this.flLp * 0.8 + c * 0.6;
+    out[0] = slapL * 0.9 + this.flLp * 0.8 + wetL * 0.6;
+    out[1] = slapR * 0.9 + this.flLp * 0.8 + wetR * 0.6;
   }
 }
 const ECHO_GAIN = 0.55;
 class OutdoorEcho {
-  constructor(i) {
-    this.fs = i;
+  constructor(fs) {
+    this.fs = fs;
     this.buf = null;
     this.w = 0;
     this.at = [0, 0, 0, 0, 0];
     this.lp = [0, 0, 0, 0];
     this.lpCoef = 0.2;
     this.smear = null;
-    this.buf = new Float32Array(1 << Math.ceil(Math.log2(1.5 * i)));
-    this.smear = [11.3, 23.9, 13.7, 19.1].map((e) => new Allpass(Math.round((e * i) / 1e3), 0.55));
+    this.buf = new Float32Array(1 << Math.ceil(Math.log2(1.5 * fs)));
+    this.smear = [11.3, 23.9, 13.7, 19.1].map(
+      (millis) => new Allpass(Math.round((millis * fs) / 1e3), 0.55),
+    );
   }
-  set(i) {
-    let e = clamp(i, 5, 80);
-    this.at = OutdoorEcho.FAR.map((n) => Math.round(((2 * e * n) / SPEED_OF_SOUND) * this.fs));
-    let t = clamp(65e3 / e, 700, 4e3);
-    this.lpCoef = 1 - Math.exp((-2 * Math.PI * t) / this.fs);
+  set(distance) {
+    let dist = clamp(distance, 5, 80);
+    this.at = OutdoorEcho.FAR.map((far) =>
+      Math.round(((2 * dist * far) / SPEED_OF_SOUND) * this.fs),
+    );
+    let cutoff = clamp(65e3 / dist, 700, 4e3);
+    this.lpCoef = 1 - Math.exp((-2 * Math.PI * cutoff) / this.fs);
   }
-  process(i, e) {
-    let t = this.buf.length - 1;
-    this.buf[this.w] = i;
-    let n = 0;
-    let r = 0;
-    for (let h = 0; h < 5; h++) {
-      let f = this.buf[(this.w - this.at[h]) & t] / OutdoorEcho.FAR[h];
-      n += f * (1 - OutdoorEcho.PAN[h]);
-      r += f * OutdoorEcho.PAN[h];
+  process(input, out) {
+    let mask = this.buf.length - 1;
+    this.buf[this.w] = input;
+    let left = 0;
+    let right = 0;
+    for (let i = 0; i < 5; i++) {
+      let echo = this.buf[(this.w - this.at[i]) & mask] / OutdoorEcho.FAR[i];
+      left += echo * (1 - OutdoorEcho.PAN[i]);
+      right += echo * OutdoorEcho.PAN[i];
     }
-    this.w = (this.w + 1) & t;
-    let o = this.lp;
-    o[0] += this.lpCoef * (n - o[0]);
-    o[1] += this.lpCoef * (o[0] - o[1]);
-    o[2] += this.lpCoef * (r - o[2]);
-    o[3] += this.lpCoef * (o[2] - o[3]);
-    e[0] = this.smear[1].process(this.smear[0].process(o[1]));
-    e[1] = this.smear[3].process(this.smear[2].process(o[3]));
+    this.w = (this.w + 1) & mask;
+    let lp = this.lp;
+    lp[0] += this.lpCoef * (left - lp[0]);
+    lp[1] += this.lpCoef * (lp[0] - lp[1]);
+    lp[2] += this.lpCoef * (right - lp[2]);
+    lp[3] += this.lpCoef * (lp[2] - lp[3]);
+    out[0] = this.smear[1].process(this.smear[0].process(lp[1]));
+    out[1] = this.smear[3].process(this.smear[2].process(lp[3]));
   }
 }
 OutdoorEcho.FAR = [1, 1.31, 1.73, 2.19, 2.83];
 OutdoorEcho.PAN = [0.25, 0.8, 0.6, 0.1, 0.9];
 class RoomReverb {
-  constructor(i) {
+  constructor(fs) {
     this.buf = new Float32Array(4096);
     this.idx = 0;
     this.fb = Array.from({ length: 6 }, () => new Float32Array(8192));
@@ -581,70 +602,71 @@ class RoomReverb {
     this.g = 0.35;
     this.tailGain = 0.6;
     this.fs = null;
-    this.fs = i;
+    this.fs = fs;
     this.setTunnel(false);
   }
-  setTunnel(i) {
-    let e = this.fs;
-    let t = (n) => Math.round((n * e) / 1e3);
-    if (i) {
-      this.tapsL = [19.3, 41.7, 63.1, 84.9].map(t);
-      this.tapsR = [27.1, 49.3, 70.7, 92.3].map(t);
+  setTunnel(tunnel) {
+    let fs = this.fs;
+    let msToSamples = (millis) => Math.round((millis * fs) / 1e3);
+    if (tunnel) {
+      this.tapsL = [19.3, 41.7, 63.1, 84.9].map(msToSamples);
+      this.tapsR = [27.1, 49.3, 70.7, 92.3].map(msToSamples);
       this.gains = [0.9, 0.8, 0.7, 0.6];
-      this.fbLen = [61.7, 83.3, 109.1, 71.3, 97.9, 127.7].map(t);
+      this.fbLen = [61.7, 83.3, 109.1, 71.3, 97.9, 127.7].map(msToSamples);
       this.g = 0.72;
       this.tailGain = 1.6;
-      this.lpCoef = 1 - Math.exp((-2 * Math.PI * 3800) / e);
+      this.lpCoef = 1 - Math.exp((-2 * Math.PI * 3800) / fs);
     } else {
-      this.tapsL = [7.1, 17.3, 29.9, 43.7].map(t);
-      this.tapsR = [10.3, 21.1, 34.3, 51.9].map(t);
+      this.tapsL = [7.1, 17.3, 29.9, 43.7].map(msToSamples);
+      this.tapsR = [10.3, 21.1, 34.3, 51.9].map(msToSamples);
       this.gains = [0.4, 0.28, 0.2, 0.14];
-      this.fbLen = [41.3, 61.3, 79.9, 47.7, 74.9, 91.1].map(t);
+      this.fbLen = [41.3, 61.3, 79.9, 47.7, 74.9, 91.1].map(msToSamples);
       this.g = 0.42;
       this.tailGain = 0.6;
-      this.lpCoef = 1 - Math.exp((-2 * Math.PI * 2500) / e);
+      this.lpCoef = 1 - Math.exp((-2 * Math.PI * 2500) / fs);
     }
   }
-  process(i, e) {
-    this.buf[this.idx] = i;
-    let t = 0;
-    let n = 0;
-    for (let u = 0; u < 4; u++) {
-      t += this.gains[u] * this.buf[(this.idx - this.tapsL[u] + 4096) & 4095];
-      n += this.gains[u] * this.buf[(this.idx - this.tapsR[u] + 4096) & 4095];
+  process(input, out) {
+    this.buf[this.idx] = input;
+    let earlyL = 0;
+    let earlyR = 0;
+    for (let i = 0; i < 4; i++) {
+      earlyL += this.gains[i] * this.buf[(this.idx - this.tapsL[i] + 4096) & 4095];
+      earlyR += this.gains[i] * this.buf[(this.idx - this.tapsR[i] + 4096) & 4095];
     }
     this.idx = (this.idx + 1) & 4095;
-    let r = 0;
-    let o = 0;
-    for (let u = 0; u < 6; u++) {
-      let v = this.fb[u][(this.fi - this.fbLen[u] + 8192) & 8191];
-      this.lp[u] += this.lpCoef * (v - this.lp[u]);
-      if (u < 3) {
-        r += this.lp[u];
+    let lateL = 0;
+    let lateR = 0;
+    for (let i = 0; i < 6; i++) {
+      let delayed = this.fb[i][(this.fi - this.fbLen[i] + 8192) & 8191];
+      this.lp[i] += this.lpCoef * (delayed - this.lp[i]);
+      if (i < 3) {
+        lateL += this.lp[i];
       } else {
-        o += this.lp[u];
+        lateR += this.lp[i];
       }
     }
-    for (let u = 0; u < 6; u++) {
-      this.fb[u][this.fi] =
-        (u < 3 ? t + (this.g * o) / 3 : n + (this.g * r) / 3) * (u % 3 === 1 ? -1 : 1);
+    for (let i = 0; i < 6; i++) {
+      this.fb[i][this.fi] =
+        (i < 3 ? earlyL + (this.g * lateR) / 3 : earlyR + (this.g * lateL) / 3) *
+        (i % 3 === 1 ? -1 : 1);
     }
     this.fi = (this.fi + 1) & 8191;
-    let h = (r * this.tailGain) / 3;
-    let f = (o * this.tailGain) / 3;
-    let k = this.apL[(this.ai - this.apLen[0] + 1024) & 1023];
-    let I = this.apR[(this.ai - this.apLen[1] + 1024) & 1023];
-    let D = h - 0.5 * k;
-    let _ = f - 0.5 * I;
-    this.apL[this.ai] = D;
-    this.apR[this.ai] = _;
+    let tailL = (lateL * this.tailGain) / 3;
+    let tailR = (lateR * this.tailGain) / 3;
+    let apDelayedL = this.apL[(this.ai - this.apLen[0] + 1024) & 1023];
+    let apDelayedR = this.apR[(this.ai - this.apLen[1] + 1024) & 1023];
+    let apStoredL = tailL - 0.5 * apDelayedL;
+    let apStoredR = tailR - 0.5 * apDelayedR;
+    this.apL[this.ai] = apStoredL;
+    this.apR[this.ai] = apStoredR;
     this.ai = (this.ai + 1) & 1023;
-    e[0] = t + k + 0.5 * D;
-    e[1] = n + I + 0.5 * _;
+    out[0] = earlyL + apDelayedL + 0.5 * apStoredL;
+    out[1] = earlyR + apDelayedR + 0.5 * apStoredR;
   }
 }
 class EngineSynth {
-  constructor(i, e) {
+  constructor(fs, params) {
     this.fs = null;
     this.dt = null;
     this.p = null;
@@ -818,22 +840,22 @@ class EngineSynth {
     this.kBlow = 0.01;
     this.crackDecay = 0.9;
     this.clipEnv = [0, 0];
-    this.fs = i;
-    this.dt = 1 / i;
-    this.p = e;
-    this.room = new RoomReverb(i);
-    this.tunnelRoom = new TunnelReverb(i);
-    this.report = new PopReport(i);
-    this.cabin1.setBandpass(i, 820, 2.5);
-    this.cabin2.setBandpass(i, 1650, 3);
-    this.cabinBuf = new Float32Array(Math.round(i * 0.0043));
-    this.body.setLowpass(i, 110, 0.75);
-    this.body2.setLowpass(i, 240, 0.7);
-    this.kBlow = 1 / (0.0015 * i);
-    this.crackDecay = Math.exp(-1 / (CRACK_DECAY * i));
-    this.turboLpCoef = 1 - Math.exp((-2 * Math.PI * 2200) / i);
-    this.tickDecay = Math.exp(-1 / (7e-4 * i));
-    this.setParams(e);
+    this.fs = fs;
+    this.dt = 1 / fs;
+    this.p = params;
+    this.room = new RoomReverb(fs);
+    this.tunnelRoom = new TunnelReverb(fs);
+    this.report = new PopReport(fs);
+    this.cabin1.setBandpass(fs, 820, 2.5);
+    this.cabin2.setBandpass(fs, 1650, 3);
+    this.cabinBuf = new Float32Array(Math.round(fs * 0.0043));
+    this.body.setLowpass(fs, 110, 0.75);
+    this.body2.setLowpass(fs, 240, 0.7);
+    this.kBlow = 1 / (0.0015 * fs);
+    this.crackDecay = Math.exp(-1 / (CRACK_DECAY * fs));
+    this.turboLpCoef = 1 - Math.exp((-2 * Math.PI * 2200) / fs);
+    this.tickDecay = Math.exp(-1 / (7e-4 * fs));
+    this.setParams(params);
   }
   placeCar() {
     if (this.sceneOn === "flyby") {
@@ -841,42 +863,42 @@ class EngineSynth {
       this.carY = 0;
       this.carH = 0;
     } else if (this.sceneOn === "oval") {
-      let i = trackPoint(this.sceneS - STRAIGHT / 2);
-      this.carX = i.x;
-      this.carY = i.y;
-      this.carH = i.h;
+      let point = trackPoint(this.sceneS - STRAIGHT / 2);
+      this.carX = point.x;
+      this.carY = point.y;
+      this.carH = point.h;
     }
   }
-  setParams(i, e = false) {
-    let t = this.p;
-    this.p = i;
-    if (e) {
-      let h = (this.omega * 60) / (2 * Math.PI);
-      this.omega = (mapRpm(h, t, i) * 2 * Math.PI) / 60;
-      let f = i.gears[i.gears.length - 1] * i.finalDrive;
-      let k = ((i.redline * 2 * Math.PI) / 60 / f) * i.wheelRadius;
-      if (this.speed > k) {
-        this.speed = k;
+  setParams(params, keepRevs = false) {
+    let prevParams = this.p;
+    this.p = params;
+    if (keepRevs) {
+      let rpm = (this.omega * 60) / (2 * Math.PI);
+      this.omega = (mapRpm(rpm, prevParams, params) * 2 * Math.PI) / 60;
+      let topRatio = params.gears[params.gears.length - 1] * params.finalDrive;
+      let topSpeed = ((params.redline * 2 * Math.PI) / 60 / topRatio) * params.wheelRadius;
+      if (this.speed > topSpeed) {
+        this.speed = topSpeed;
       }
       this.locked = false;
     }
-    this.n = Math.min(i.firing.length, 16);
-    for (let h = 0; h < this.n; h++) {
-      this.phi[h] = i.firing[h].angle;
-      this.bank[h] = i.firing[h].collector ?? i.firing[h].bank;
+    this.n = Math.min(params.firing.length, 16);
+    for (let i = 0; i < this.n; i++) {
+      this.phi[i] = params.firing[i].angle;
+      this.bank[i] = params.firing[i].collector ?? params.firing[i].bank;
     }
-    let n = this.fs;
-    let r = (h) => (2 * h * n) / SPEED_OF_SOUND;
-    let o = (h) => 1 - Math.exp((-2 * Math.PI * h) / n);
-    for (let h = 0; h < this.n; h++) {
-      let f = i.headerSpread?.[h] ?? 1 + 0.2 * (((h * 7919) % 97) / 97 - 0.5);
-      this.header[h].set(r(i.headerLength * f), -0.55, o(5500));
+    let fs = this.fs;
+    let delayFor = (meters) => (2 * meters * fs) / SPEED_OF_SOUND;
+    let onePole = (freq) => 1 - Math.exp((-2 * Math.PI * freq) / fs);
+    for (let i = 0; i < this.n; i++) {
+      let spread = params.headerSpread?.[i] ?? 1 + 0.2 * (((i * 7919) % 97) / 97 - 0.5);
+      this.header[i].set(delayFor(params.headerLength * spread), -0.55, onePole(5500));
     }
-    this.chains[0].set(n, i, 1);
-    this.chains[1].set(n, i, 1.035);
-    this.report.set(i);
-    this.intakeTube.set(r(i.intakeLength), -0.5, o(2500));
-    if (i.scene !== this.sceneOn) {
+    this.chains[0].set(fs, params, 1);
+    this.chains[1].set(fs, params, 1.035);
+    this.report.set(params);
+    this.intakeTube.set(delayFor(params.intakeLength), -0.5, onePole(2500));
+    if (params.scene !== this.sceneOn) {
       this.sceneS = 0;
       this.flyBuf.fill(0);
       this.flyBang.fill(0);
@@ -884,26 +906,26 @@ class EngineSynth {
       this.flyW = 0;
       this.flyLp = 0;
       this.flyFilled = 0;
-      this.sceneOn = i.scene;
+      this.sceneOn = params.scene;
       this.placeCar();
     }
-    this.intakeLpCoef = o(900);
-    this.blockLpCoef = o(140);
-    if (this.c.gear > i.gears.length) {
-      this.c.gear = i.gears.length;
+    this.intakeLpCoef = onePole(900);
+    this.blockLpCoef = onePole(140);
+    if (this.c.gear > params.gears.length) {
+      this.c.gear = params.gears.length;
     }
   }
-  setControls(i) {
-    if (i.gear !== void 0 && i.gear !== this.c.gear) {
+  setControls(controls) {
+    if (controls.gear !== void 0 && controls.gear !== this.c.gear) {
       this.locked = false;
     }
-    Object.assign(this.c, i);
+    Object.assign(this.c, controls);
     if (this.c.gear > this.p.gears.length) {
       this.c.gear = this.p.gears.length;
     }
   }
   getState() {
-    let i = {
+    let state = {
       rpm: (this.omega * 60) / (2 * Math.PI),
       speed: this.speed,
       scene: this.sceneOn,
@@ -937,37 +959,40 @@ class EngineSynth {
     this.missMask = 0;
     this.popCount = 0;
     this.popMax = 0;
-    return i;
+    return state;
   }
-  setCabin(i) {
-    for (let e = 0; e < 4; e++) {
-      this.fmt[e] = EngineSynth.FORMANTS.map(([t, n, r]) => {
-        let o = new Biquad();
-        o.setPeak(this.fs, t, n, r * i);
-        return o;
+  setCabin(cabin) {
+    for (let i = 0; i < 4; i++) {
+      this.fmt[i] = EngineSynth.FORMANTS.map(([freq, q, gainDb]) => {
+        let filter = new Biquad();
+        filter.setPeak(this.fs, freq, q, gainDb * cabin);
+        return filter;
       });
     }
-    this.fmtCabin = i;
+    this.fmtCabin = cabin;
   }
-  throughCabin(i, e, t) {
-    let n = i;
-    for (let r of this.fmt[e]) {
-      n = r.process(n);
+  throughCabin(input, channel, cabin) {
+    let signal = input;
+    for (let filter of this.fmt[channel]) {
+      signal = filter.process(signal);
     }
-    this.fmtLp[e] += (n - this.fmtLp[e]) * 0.3;
-    return (this.fmtLp[e] + (n - this.fmtLp[e]) * (1 - 0.45 * t)) / (1 + 0.2 * t);
+    this.fmtLp[channel] += (signal - this.fmtLp[channel]) * 0.3;
+    return (
+      (this.fmtLp[channel] + (signal - this.fmtLp[channel]) * (1 - 0.45 * cabin)) /
+      (1 + 0.2 * cabin)
+    );
   }
-  out(i, e, t) {
-    if (t.clip <= 0) {
-      return Math.tanh(i * t.master * OUT_GAIN);
+  out(input, channel, params) {
+    if (params.clip <= 0) {
+      return Math.tanh(input * params.master * OUT_GAIN);
     }
-    let n = Math.abs(i);
-    let r = this.clipEnv[e];
-    this.clipEnv[e] = n > r ? r + (n - r) * 0.02 : r + (n - r) * 3e-4;
-    let o = Math.max(0.001, this.clipEnv[e]);
-    let h = o * (1 - 0.8 * t.clip);
-    let f = clamp(i, -h, h) * Math.pow(o / h, 0.8);
-    return Math.tanh(f * t.master * OUT_GAIN);
+    let level = Math.abs(input);
+    let env = this.clipEnv[channel];
+    this.clipEnv[channel] = level > env ? env + (level - env) * 0.02 : env + (level - env) * 3e-4;
+    let envFloor = Math.max(0.001, this.clipEnv[channel]);
+    let ceiling = envFloor * (1 - 0.8 * params.clip);
+    let clipped = clamp(input, -ceiling, ceiling) * Math.pow(envFloor / ceiling, 0.8);
+    return Math.tanh(clipped * params.master * OUT_GAIN);
   }
   process(outL, outR = outL) {
     let params = this.p;
@@ -982,20 +1007,20 @@ class EngineSynth {
     let kClutchOut = 1 - Math.exp(-1 / (0.004 * fs));
     this.driftN++;
     if ((this.driftN & 3) === 0) {
-      let u = (4 * outL.length) / fs;
-      this.driftA += ((this.rng.next() - this.driftA) * u) / 0.6;
-      this.driftB += ((this.rng.next() - this.driftB) * u) / 2.5;
-      this.driftPh += u * 0.23;
-      let v =
+      let elapsed = (4 * outL.length) / fs;
+      this.driftA += ((this.rng.next() - this.driftA) * elapsed) / 0.6;
+      this.driftB += ((this.rng.next() - this.driftB) * elapsed) / 2.5;
+      this.driftPh += elapsed * 0.23;
+      let stretch =
         1 + 0.006 * this.driftA + 0.01 * this.driftB + 0.004 * Math.sin(this.driftPh * 2 * Math.PI);
-      for (let c = 0; c < this.n; c++) {
-        this.header[c].stretch(v);
+      for (let cyl = 0; cyl < this.n; cyl++) {
+        this.header[cyl].stretch(stretch);
       }
-      this.chains[0].stretch(v);
-      this.chains[1].stretch(1 / v);
+      this.chains[0].stretch(stretch);
+      this.chains[1].stretch(1 / stretch);
       this.intakeTube.stretch(1 + 0.008 * this.driftB);
     }
-    for (let u = 0; u < outL.length; u++) {
+    for (let i = 0; i < outL.length; i++) {
       this.throttleS +=
         (ctl.throttle < this.throttleS ? kThrottleDown : kThrottleUp) *
         (ctl.throttle - this.throttleS);
@@ -1049,8 +1074,8 @@ class EngineSynth {
       let runningDown = !alive && this.afterglow > 0 && rpm > MIN_BURN_RPM;
       let fuelOn = (alive || runningDown) && rpm < limitRpm + limiterBand;
       if (params.cycle > 720) {
-        let a = clamp((1.5 * (params.idleRpm - rpm)) / params.idleRpm, -0.08, 0.3);
-        this.isc += (a - this.isc) * Math.min(1, dt / 0.22);
+        let iscTarget = clamp((1.5 * (params.idleRpm - rpm)) / params.idleRpm, -0.08, 0.3);
+        this.isc += (iscTarget - this.isc) * Math.min(1, dt / 0.22);
       } else {
         this.isc = 0;
       }
@@ -1103,9 +1128,9 @@ class EngineSynth {
             (0.7 + 0.45 * this.huntN)
           : 0;
       if (this.plenum > 1e-4) {
-        let a = 120 / (Math.max(300, rpm) * cylCount * to720);
+        let firingInterval = 120 / (Math.max(300, rpm) * cylCount * to720);
         if (cycle === 720) {
-          this.plenum *= 1 - dt / (PLENUM_DECAY * a);
+          this.plenum *= 1 - dt / (PLENUM_DECAY * firingInterval);
         } else {
           if (overlap <= 0) {
             this.plenum *= 1 - dt / 0.1;
@@ -1168,8 +1193,8 @@ class EngineSynth {
       }
       if (Math.abs(mufflerTarget - this.mufEff) > 0.002) {
         this.mufEff += (mufflerTarget - this.mufEff) * Math.min(1, dt / 0.25);
-        for (let a of this.chains) {
-          a.setMuffler(fs, this.mufEff);
+        for (let chain of this.chains) {
+          chain.setMuffler(fs, this.mufEff);
         }
       }
       this.theta += rpm * 6 * dt;
@@ -1183,90 +1208,111 @@ class EngineSynth {
       let pressureSum = 0;
       let powerSum = 0;
       let compressionSum = 0;
-      for (let a = 0; a < cylCount; a++) {
-        let p = theta - this.phi[a];
-        if (p < 0) {
-          p += cycle;
+      for (let cyl = 0; cyl < cylCount; cyl++) {
+        let angle = theta - this.phi[cyl];
+        if (angle < 0) {
+          angle += cycle;
         }
-        p *= to720;
-        let w = this.prevPsi[a];
-        this.prevPsi[a] = p;
-        let A = Math.sin(p * DEG);
-        if (p < w - 360) {
-          this.fired |= 1 << a;
-          this.evoJit[a] = 3 * this.rng.next();
-          let x = limiterMode === "bang" ? this.cut : rpm > limitRpm;
-          let R = fading ? this.charge : 1;
-          let g = cycle > 720 ? Math.floor(a / 3) : -1;
-          let E = overlap > 0 ? clamp(1 - this.plenum * (1.1 + 0.4 * rand()), 0, 1) : 1;
-          let W;
-          if (g >= 0) {
-            let d = 1 - this.plenum * 1.25;
-            if (overlap > 0 && !this.missing && d < ROTARY_MISS_BELOW + 0.08 * this.huntN) {
+        angle *= to720;
+        let prevAngle = this.prevPsi[cyl];
+        this.prevPsi[cyl] = angle;
+        let sinAngle = Math.sin(angle * DEG);
+        if (angle < prevAngle - 360) {
+          this.fired |= 1 << cyl;
+          this.evoJit[cyl] = 3 * this.rng.next();
+          let limiterCut = limiterMode === "bang" ? this.cut : rpm > limitRpm;
+          let chargeLeft = fading ? this.charge : 1;
+          let rotor = cycle > 720 ? Math.floor(cyl / 3) : -1;
+          let freshAir = overlap > 0 ? clamp(1 - this.plenum * (1.1 + 0.4 * rand()), 0, 1) : 1;
+          let misfire;
+          if (rotor >= 0) {
+            let rotorFill = 1 - this.plenum * 1.25;
+            if (overlap > 0 && !this.missing && rotorFill < ROTARY_MISS_BELOW + 0.08 * this.huntN) {
               this.missing = true;
             }
-            if (this.missing && (overlap <= 0 || d > ROTARY_FIRE_ABOVE + 0.08 * this.huntN)) {
+            if (
+              this.missing &&
+              (overlap <= 0 || rotorFill > ROTARY_FIRE_ABOVE + 0.08 * this.huntN)
+            ) {
               this.missing = false;
             }
-            W = this.missing;
+            misfire = this.missing;
             if (overlap > 0) {
               this.plenum *= PLENUM_KEEP_ROTARY;
             }
           } else {
-            W = overlap > 0 && this.wet[a] < 0.5 && E < MISFIRE_BELOW + 0.2 * rand();
+            misfire = overlap > 0 && this.wet[cyl] < 0.5 && freshAir < MISFIRE_BELOW + 0.2 * rand();
           }
           if (overlap > 0) {
             this.huntN += (1.5 * this.rng.next() - this.huntN) * 0.025;
           }
-          if (combusting && !x && !W && rand() < (overrun ? 0.3 * R : 1)) {
-            let d = 0.08 + 0.22 * params.idleRough * (1 - load) * (1 - load) + 0.5 * (1 - R);
-            let P = fading ? 0.1 + 0.35 * this.charge : airCharge * (0.35 + 0.65 * this.charge);
-            let S =
-              (0.3 + 0.7 * E) * (1 + 0.6 * this.wet[a]) * (g >= 0 && this.wet[a] > 0.5 ? 1.4 : 1);
-            this.wet[a] = 0;
-            this.p0[a] = P * S * (1 + d * this.rng.next());
+          if (combusting && !limiterCut && !misfire && rand() < (overrun ? 0.3 * chargeLeft : 1)) {
+            let roughness =
+              0.08 + 0.22 * params.idleRough * (1 - load) * (1 - load) + 0.5 * (1 - chargeLeft);
+            let basePressure = fading
+              ? 0.1 + 0.35 * this.charge
+              : airCharge * (0.35 + 0.65 * this.charge);
+            let fillFactor =
+              (0.3 + 0.7 * freshAir) *
+              (1 + 0.6 * this.wet[cyl]) *
+              (rotor >= 0 && this.wet[cyl] > 0.5 ? 1.4 : 1);
+            this.wet[cyl] = 0;
+            this.p0[cyl] = basePressure * fillFactor * (1 + roughness * this.rng.next());
             if (overlap > 0) {
-              let O = overlap * Math.min(1.6, this.p0[a] / airCharge);
+              let blowback = overlap * Math.min(1.6, this.p0[cyl] / airCharge);
               this.plenum = Math.min(
                 1.2,
-                this.plenum + (g >= 0 ? PLENUM_FILL_ROTARY : PLENUM_FILL) * O,
+                this.plenum + (rotor >= 0 ? PLENUM_FILL_ROTARY : PLENUM_FILL) * blowback,
               );
-              this.huff = Math.max(this.huff, O);
+              this.huff = Math.max(this.huff, blowback);
             }
-          } else if (W && combusting && !x) {
-            this.p0[a] = 0;
-            this.wet[a] = 1;
-            this.missMask |= 1 << a;
-            if (g < 0) {
+          } else if (misfire && combusting && !limiterCut) {
+            this.p0[cyl] = 0;
+            this.wet[cyl] = 1;
+            this.missMask |= 1 << cyl;
+            if (rotor < 0) {
               this.plenum *= 0.5;
             } else {
-              for (let d = g * 3; d < g * 3 + 3; d++) {
-                this.wet[d] = 1;
+              for (let j = rotor * 3; j < rotor * 3 + 3; j++) {
+                this.wet[j] = 1;
               }
             }
             if (
-              g >= 0 &&
+              rotor >= 0 &&
               params.pops > 0 &&
               this.bangRefractory <= 0 &&
               rand() < 0.12 * params.pops
             ) {
-              let d = 0.15 + 0.2 * rand();
-              let P = this.bangs.find((O) => !O.active) ?? this.bangs[0];
-              let S = Math.round(((evo / 360) * 60 * fs) / Math.max(300, rpm));
-              P.start(fs, d, (0.7 + 4.5 * d) * params.popThump * 0.7, params, rand, S);
+              let popSize = 0.15 + 0.2 * rand();
+              let bang = this.bangs.find((candidate) => !candidate.active) ?? this.bangs[0];
+              let startAt = Math.round(((evo / 360) * 60 * fs) / Math.max(300, rpm));
+              bang.start(
+                fs,
+                popSize,
+                (0.7 + 4.5 * popSize) * params.popThump * 0.7,
+                params,
+                rand,
+                startAt,
+              );
               this.popCount++;
-              if (d > this.popMax) {
-                this.popMax = d;
+              if (popSize > this.popMax) {
+                this.popMax = popSize;
               }
               this.bangRefractory = Math.round(0.03 * fs);
             }
           } else {
-            this.p0[a] = 0;
-            if (x && ctl.launch > 0 && params.twoStep && this.bangRefractory <= 0 && rand() < 0.6) {
-              let d = 0.75 + 0.25 * rand();
-              let P = this.bangs.find((O) => !O.active) ?? this.bangs[0];
-              let S = Math.round(((evo / 360) * 60 * fs) / Math.max(300, rpm));
-              P.start(fs, d, (0.7 + 4.5 * d) * 1.3, params, rand, S);
+            this.p0[cyl] = 0;
+            if (
+              limiterCut &&
+              ctl.launch > 0 &&
+              params.twoStep &&
+              this.bangRefractory <= 0 &&
+              rand() < 0.6
+            ) {
+              let popSize = 0.75 + 0.25 * rand();
+              let bang = this.bangs.find((candidate) => !candidate.active) ?? this.bangs[0];
+              let startAt = Math.round(((evo / 360) * 60 * fs) / Math.max(300, rpm));
+              bang.start(fs, popSize, (0.7 + 4.5 * popSize) * 1.3, params, rand, startAt);
               this.popCount++;
               this.popMax = 1;
               this.bangRefractory = Math.round((0.035 + 0.03 * rand()) * fs);
@@ -1276,73 +1322,78 @@ class EngineSynth {
               params.pops > 0 &&
               this.bangRefractory <= 0
             ) {
-              let d = Math.exp(-this.liftTime / 0.7) + 0.012 * revs;
-              let P =
+              let liftDecay = Math.exp(-this.liftTime / 0.7) + 0.012 * revs;
+              let popChance =
                 params.pops *
                 params.popRate *
                 (1 + 1.5 * params.popBang) *
-                ((0.03 + 0.09 * revs) * d * (1 + 4 * this.popCluster) + 0.35 * this.cutBurst);
-              if (rand() < P) {
-                let S = Math.min(
+                ((0.03 + 0.09 * revs) * liftDecay * (1 + 4 * this.popCluster) +
+                  0.35 * this.cutBurst);
+              if (rand() < popChance) {
+                let popSize = Math.min(
                   1,
                   Math.pow(rand(), 1.6) +
                     0.35 * this.cutBurst +
                     params.popBang * (0.5 + 0.5 * rand()),
                 );
-                let O =
-                  (0.7 + 4.5 * S) *
+                let thump =
+                  (0.7 + 4.5 * popSize) *
                   params.popThump *
                   (0.6 + 0.4 * params.pops) *
                   (1 + 0.6 * params.popBang);
-                let z = this.bangs.find((G) => !G.active) ?? this.bangs[0];
-                let q = Math.round(((evo / 360) * 60 * fs) / Math.max(300, rpm));
-                z.start(fs, S, O, params, rand, q);
+                let bang = this.bangs.find((candidate) => !candidate.active) ?? this.bangs[0];
+                let startAt = Math.round(((evo / 360) * 60 * fs) / Math.max(300, rpm));
+                bang.start(fs, popSize, thump, params, rand, startAt);
                 this.popCount++;
-                if (S > this.popMax) {
-                  this.popMax = S;
+                if (popSize > this.popMax) {
+                  this.popMax = popSize;
                 }
                 this.popCluster = Math.min(1, this.popCluster + 0.35);
-                this.bangRefractory = Math.round((0.01 + 0.05 * S) * (0.4 + 1.2 * rand()) * fs);
+                this.bangRefractory = Math.round(
+                  (0.01 + 0.05 * popSize) * (0.4 + 1.2 * rand()) * fs,
+                );
               }
             }
           }
         }
-        let m = this.evoJit[a];
-        if (w < evo + m && p >= evo + m) {
-          this.pe[a] = this.p0[a] > 0 ? this.p0[a] * expansion(evo) : -0.02 * (1 - 0.6 * airCharge);
-          this.crack[a] = crackAmount * this.pe[a];
+        let evoJitter = this.evoJit[cyl];
+        if (prevAngle < evo + evoJitter && angle >= evo + evoJitter) {
+          this.pe[cyl] =
+            this.p0[cyl] > 0 ? this.p0[cyl] * expansion(evo) : -0.02 * (1 - 0.6 * airCharge);
+          this.crack[cyl] = crackAmount * this.pe[cyl];
           this.tick += 0.5;
         }
-        if (w < INTAKE_OPEN && p >= INTAKE_OPEN) {
+        if (prevAngle < INTAKE_OPEN && angle >= INTAKE_OPEN) {
           this.tick += 0.3;
         }
-        let M = exhaustLift(p - m, valveRamp, evo);
-        let F = this.pe[a] * M;
-        this.pe[a] -= F * this.kBlow;
-        let L = p > 180 && p < 360 ? M * -A * (0.004 + 0.01 * airCharge) * flow : 0;
-        let T = F + L + this.crack[a] * M;
-        this.crack[a] *= this.crackDecay;
-        let C = T + this.rng.next() * M * (F * 0.22 + 3e-4 * airCharge * flow);
-        this.headerOut[this.bank[a]] += this.header[a].process(C * 9);
-        if (this.huff > 0.002 && p > INTAKE_OPEN - 20 && p < INTAKE_OPEN + 40) {
+        let lift = exhaustLift(angle - evoJitter, valveRamp, evo);
+        let blow = this.pe[cyl] * lift;
+        this.pe[cyl] -= blow * this.kBlow;
+        let pumping =
+          angle > 180 && angle < 360 ? lift * -sinAngle * (0.004 + 0.01 * airCharge) * flow : 0;
+        let pulse = blow + pumping + this.crack[cyl] * lift;
+        this.crack[cyl] *= this.crackDecay;
+        let exhaustIn = pulse + this.rng.next() * lift * (blow * 0.22 + 3e-4 * airCharge * flow);
+        this.headerOut[this.bank[cyl]] += this.header[cyl].process(exhaustIn * 9);
+        if (this.huff > 0.002 && angle > INTAKE_OPEN - 20 && angle < INTAKE_OPEN + 40) {
           intakeFlow += this.huff * (0.6 + 0.5 * this.rng.next()) * 0.012;
         }
         intakeFlow +=
-          intakeLift(p, INTAKE_OPEN - camShift * 0.7, INTAKE_CLOSE + camShift * 0.7) *
-          (A > 0 ? A : 0) *
+          intakeLift(angle, INTAKE_OPEN - camShift * 0.7, INTAKE_CLOSE + camShift * 0.7) *
+          (sinAngle > 0 ? sinAngle : 0) *
           (0.3 + 0.7 * load) *
           flow *
           intakeGain;
-        if (p < 180) {
-          let x = this.p0[a] * expansion(p);
-          pressureSum += x;
-          powerSum += x * A;
+        if (angle < 180) {
+          let pressure = this.p0[cyl] * expansion(angle);
+          pressureSum += pressure;
+          powerSum += pressure * sinAngle;
         }
-        if (p >= 540 || p < 180) {
-          let x = 0.3 * airCharge * expansion(p >= 540 ? 720 - p : p);
-          compressionSum += x * A;
-          if (p >= 540) {
-            pressureSum += x;
+        if (angle >= 540 || angle < 180) {
+          let compression = 0.3 * airCharge * expansion(angle >= 540 ? 720 - angle : angle);
+          compressionSum += compression * sinAngle;
+          if (angle >= 540) {
+            pressureSum += compression;
           }
         }
       }
@@ -1353,12 +1404,12 @@ class EngineSynth {
         this.boost = params.boost * Math.min(1.1, 0.45 + revs * 1.1) * load;
         this.turbo = 0;
       } else if (params.induction === "turbo") {
-        let a = clamp(load * Math.pow(revs * 2.2, 1.2), 0, 1);
-        let p = a > this.turbo ? params.lag : params.lag * 2.5;
-        this.turbo += ((a - this.turbo) * dt) / p;
-        let A = params.boost * this.turbo * clamp(load * 3, 0, 1);
+        let turboTarget = clamp(load * Math.pow(revs * 2.2, 1.2), 0, 1);
+        let lagTime = turboTarget > this.turbo ? params.lag : params.lag * 2.5;
+        this.turbo += ((turboTarget - this.turbo) * dt) / lagTime;
+        let boostTarget = params.boost * this.turbo * clamp(load * 3, 0, 1);
         if (
-          A < this.boost - 0.15 &&
+          boostTarget < this.boost - 0.15 &&
           this.boost > 0.25 &&
           params.bov !== "none" &&
           this.bovEnv < 0.3 * this.boost
@@ -1368,16 +1419,17 @@ class EngineSynth {
           this.bovPhase = 0;
           this.surgeT = 0;
           this.surgeN0 = Math.max(0.05, this.turbo);
-          let m = Math.max(0.1, this.turbo);
-          this.sFlow = 1 * m;
-          this.sPress = 0.15 * m * m + 1.9 * 0.6 * m * m;
+          let spool = Math.max(0.1, this.turbo);
+          this.sFlow = 1 * spool;
+          this.sPress = 0.15 * spool * spool + 1.9 * 0.6 * spool * spool;
           this.surgeFade = 0;
           this.revS = 0;
           this.ventP = this.boost;
           this.ventV = 0;
           this.jetS = 0;
         }
-        this.boost += (A - this.boost) * (A > this.boost ? dt / 0.08 : dt / 0.03);
+        this.boost +=
+          (boostTarget - this.boost) * (boostTarget > this.boost ? dt / 0.08 : dt / 0.03);
       } else {
         this.boost = 0;
         this.turbo = 0;
@@ -1425,73 +1477,77 @@ class EngineSynth {
         }
       }
       if (ratio > 0 && this.clutchS > 0.002) {
-        let a = params.mass * (wheelRadius / ratio) * (wheelRadius / ratio);
-        let p = 0.08 * params.inertia;
-        let w = (roadLoad * wheelRadius) / ratio;
-        let A = params.peakTorque * (params.induction === "na" ? 1 : 1 + 0.9 * this.boost);
-        let m = this.clutchS * this.clutchS * CLUTCH_CAPACITY * A;
-        let M =
+        let vehicleInertia = params.mass * (wheelRadius / ratio) * (wheelRadius / ratio);
+        let gearboxInertia = 0.08 * params.inertia;
+        let loadTorque = (roadLoad * wheelRadius) / ratio;
+        let maxTorque = params.peakTorque * (params.induction === "na" ? 1 : 1 + 0.9 * this.boost);
+        let clutchTorque = this.clutchS * this.clutchS * CLUTCH_CAPACITY * maxTorque;
+        let gripTorque =
           (params.grip * (params.mass * 9.81 + params.downforce * speed * speed) * wheelRadius) /
           ratio;
-        let F = Math.abs(this.omega - this.omegaIn);
-        let L = !this.locked && m >= M && F > (this.tyreSlid ? 5 : 15);
-        this.tyreSlid = L;
-        let T = Math.min(m, L ? M * 0.7 : M);
-        let C = torqueCurve * params.peakTorque * (1 + 0.9 * this.boost);
-        let x = L ? Math.min(1, F / 60) : 0;
-        let R = (L ? 0.6 - 0.15 * x : 0.9) * M + friction;
-        let g = C > 0 ? Math.pow(clamp(R / C, 0, 1), 1 / 0.8) : 1;
-        this.tcMaxLoad += (g - this.tcMaxLoad) * (dt / 0.05);
-        let E = (speed / wheelRadius) * ratio;
-        let W = (params.dlStiffness * 1e3) / (ratio * ratio);
-        let d = (params.dlLash * DEG * ratio) / 2;
-        let P = Math.abs(this.twist) < d;
-        let S = P ? 0 : this.twist - Math.sign(this.twist) * d;
-        let O = this.locked ? params.inertia + p : p;
-        let z = (O * a) / (O + a);
-        let q = 2 * params.dlDamping * Math.sqrt(W * z);
-        let G = W * S + (P ? 0 : q * (this.omegaIn - E));
-        this.shaftT = G;
+        let slip = Math.abs(this.omega - this.omegaIn);
+        let wheelspin =
+          !this.locked && clutchTorque >= gripTorque && slip > (this.tyreSlid ? 5 : 15);
+        this.tyreSlid = wheelspin;
+        let transferable = Math.min(clutchTorque, wheelspin ? gripTorque * 0.7 : gripTorque);
+        let availableTorque = torqueCurve * params.peakTorque * (1 + 0.9 * this.boost);
+        let spinAmount = wheelspin ? Math.min(1, slip / 60) : 0;
+        let allowedTorque = (wheelspin ? 0.6 - 0.15 * spinAmount : 0.9) * gripTorque + friction;
+        let tcLoad =
+          availableTorque > 0 ? Math.pow(clamp(allowedTorque / availableTorque, 0, 1), 1 / 0.8) : 1;
+        this.tcMaxLoad += (tcLoad - this.tcMaxLoad) * (dt / 0.05);
+        let wheelOmega = (speed / wheelRadius) * ratio;
+        let stiffness = (params.dlStiffness * 1e3) / (ratio * ratio);
+        let lash = (params.dlLash * DEG * ratio) / 2;
+        let inLash = Math.abs(this.twist) < lash;
+        let windup = inLash ? 0 : this.twist - Math.sign(this.twist) * lash;
+        let driveInertia = this.locked ? params.inertia + gearboxInertia : gearboxInertia;
+        let reducedInertia = (driveInertia * vehicleInertia) / (driveInertia + vehicleInertia);
+        let damping = 2 * params.dlDamping * Math.sqrt(stiffness * reducedInertia);
+        let shaftTorque = stiffness * windup + (inLash ? 0 : damping * (this.omegaIn - wheelOmega));
+        this.shaftT = shaftTorque;
         if (this.locked && Math.abs(this.omega - this.omegaIn) > 2) {
           this.locked = false;
         }
         if (this.locked) {
-          let J = (engineTorque - G) / (params.inertia + p);
-          let bt = engineTorque - params.inertia * J;
-          if (Math.abs(bt) > T * 1.05) {
+          let accel = (engineTorque - shaftTorque) / (params.inertia + gearboxInertia);
+          let clutchLoad = engineTorque - params.inertia * accel;
+          if (Math.abs(clutchLoad) > transferable * 1.05) {
             this.locked = false;
           } else {
-            this.omega += J * dt;
+            this.omega += accel * dt;
             this.omegaIn = this.omega;
           }
         }
         if (!this.locked) {
-          let J = this.omega - this.omegaIn;
-          let bt = T * Math.tanh(J / 3);
-          this.omega += ((engineTorque - bt) / params.inertia) * dt;
-          this.omegaIn += ((bt - G) / p) * dt;
-          let Pt = this.omega - this.omegaIn;
-          if (Math.abs(Pt) < 3 || J * Pt < 0) {
-            let St = (engineTorque - G) / (params.inertia + p);
-            let Bt = engineTorque - params.inertia * St;
-            let Ft = P && Math.abs(this.omegaIn - E) > 3;
-            if (Math.abs(Bt) <= T && !Ft) {
+          let slipBefore = this.omega - this.omegaIn;
+          let clutchTransfer = transferable * Math.tanh(slipBefore / 3);
+          this.omega += ((engineTorque - clutchTransfer) / params.inertia) * dt;
+          this.omegaIn += ((clutchTransfer - shaftTorque) / gearboxInertia) * dt;
+          let slipAfter = this.omega - this.omegaIn;
+          if (Math.abs(slipAfter) < 3 || slipBefore * slipAfter < 0) {
+            let lockedAccel = (engineTorque - shaftTorque) / (params.inertia + gearboxInertia);
+            let lockedLoad = engineTorque - params.inertia * lockedAccel;
+            let lashRattle = inLash && Math.abs(this.omegaIn - wheelOmega) > 3;
+            if (Math.abs(lockedLoad) <= transferable && !lashRattle) {
               this.locked = true;
-              let Cs = (params.inertia * this.omega + p * this.omegaIn) / (params.inertia + p);
-              this.omega = Cs;
-              this.omegaIn = Cs;
+              let sharedOmega =
+                (params.inertia * this.omega + gearboxInertia * this.omegaIn) /
+                (params.inertia + gearboxInertia);
+              this.omega = sharedOmega;
+              this.omegaIn = sharedOmega;
             }
           }
         }
         if (this.omegaIn < 0) {
           this.omegaIn = 0;
         }
-        let tt = (G * ratio) / wheelRadius;
-        this.speed = Math.max(0, speed + ((tt - roadLoad) / params.mass) * dt);
-        let U = (this.speed / wheelRadius) * ratio;
-        this.twist += (this.omegaIn - U) * dt;
-        let ft = d + (3 * A) / Math.max(1, W);
-        this.twist = clamp(this.twist, -ft, ft);
+        let wheelTorque = (shaftTorque * ratio) / wheelRadius;
+        this.speed = Math.max(0, speed + ((wheelTorque - roadLoad) / params.mass) * dt);
+        let newWheelOmega = (this.speed / wheelRadius) * ratio;
+        this.twist += (this.omegaIn - newWheelOmega) * dt;
+        let maxTwist = lash + (3 * maxTorque) / Math.max(1, stiffness);
+        this.twist = clamp(this.twist, -maxTwist, maxTwist);
       } else {
         this.locked = false;
         this.tyreSlid = false;
@@ -1518,50 +1574,50 @@ class EngineSynth {
       }
       let popL = 0;
       let popR = 0;
-      for (let a of this.bangs) {
-        if (!a.active) {
+      for (let bang of this.bangs) {
+        if (!bang.active) {
           continue;
         }
-        let p = a.process();
-        if (a.bank === 0 || params.banks === 1) {
-          popL += p;
+        let sample = bang.process();
+        if (bang.bank === 0 || params.banks === 1) {
+          popL += sample;
         } else {
-          popR += p;
+          popR += sample;
         }
         this.report.wake();
-        this.duck = Math.max(this.duck, Math.min(1, Math.abs(p)));
+        this.duck = Math.max(this.duck, Math.min(1, Math.abs(sample)));
       }
       this.duck *= 1 - dt / 0.07;
       if (params.popTone !== 0) {
         this.popLp[0] += (popL - this.popLp[0]) * 0.1;
         this.popLp[1] += (popR - this.popLp[1]) * 0.1;
-        let a = 1 + 1.5 * params.popTone;
-        popL = this.popLp[0] * (2 - a) + (popL - this.popLp[0]) * a;
-        popR = this.popLp[1] * (2 - a) + (popR - this.popLp[1]) * a;
+        let highGain = 1 + 1.5 * params.popTone;
+        popL = this.popLp[0] * (2 - highGain) + (popL - this.popLp[0]) * highGain;
+        popR = this.popLp[1] * (2 - highGain) + (popR - this.popLp[1]) * highGain;
       }
       let exhL = this.headerOut[0];
       let exhR = params.banks > 1 ? this.headerOut[1] : exhL;
       let exhSum = exhL + exhR;
       if (params.induction === "turbo") {
-        let a = this.turboLp;
+        let lp = this.turboLp;
         if (params.banks > 1) {
-          a[0] += this.turboLpCoef * (exhL - a[0]);
-          a[1] += this.turboLpCoef * (exhR - a[1]);
-          exhL = a[0] * 0.55;
-          exhR = a[1] * 0.55;
+          lp[0] += this.turboLpCoef * (exhL - lp[0]);
+          lp[1] += this.turboLpCoef * (exhR - lp[1]);
+          exhL = lp[0] * 0.55;
+          exhR = lp[1] * 0.55;
         } else {
-          a[0] += this.turboLpCoef * (exhSum - a[0]);
-          exhL = a[0] * 0.45;
+          lp[0] += this.turboLpCoef * (exhSum - lp[0]);
+          exhL = lp[0] * 0.45;
           exhR = exhL;
         }
       }
       exhL += popL * POP_TO_PIPE;
       exhR += (params.banks > 1 ? popR : popL) * POP_TO_PIPE;
       if (params.banks > 1 && params.bankBalance !== 0) {
-        let a = clamp(params.bankBalance, -1, 1) * BALANCE_RANGE;
-        let p = 1 / Math.sqrt(1 + a * a);
-        exhL *= (1 + a) * p;
-        exhR *= (1 - a) * p;
+        let balance = clamp(params.bankBalance, -1, 1) * BALANCE_RANGE;
+        let norm = 1 / Math.sqrt(1 + balance * balance);
+        exhL *= (1 + balance) * norm;
+        exhR *= (1 - balance) * norm;
       }
       let tailL = this.chains[0].process(exhL, load);
       let tailR = this.chains[1].process(exhR, load);
@@ -1578,174 +1634,206 @@ class EngineSynth {
       let induction = 0;
       this.whineOut = 0;
       if (params.gearWhine > 0 && ratio > 0 && this.omegaIn > 1) {
-        let a = params.gears[ctl.gear - 1];
-        let p = this.omegaIn / a / (2 * Math.PI);
-        let w = this.omegaIn / (2 * Math.PI);
-        let A = p * params.gearWhineOrder;
-        this.shaftPhO += p * dt;
+        let gearRatio = params.gears[ctl.gear - 1];
+        let outShaftHz = this.omegaIn / gearRatio / (2 * Math.PI);
+        let inShaftHz = this.omegaIn / (2 * Math.PI);
+        let meshHz = outShaftHz * params.gearWhineOrder;
+        this.shaftPhO += outShaftHz * dt;
         if (this.shaftPhO >= 1) {
           this.shaftPhO -= 1;
         }
-        this.shaftPhI += w * dt;
+        this.shaftPhI += inShaftHz * dt;
         if (this.shaftPhI >= 1) {
           this.shaftPhI -= 1;
         }
-        let m = this.shaftPhO * 2 * Math.PI;
-        let M = this.shaftPhI * 2 * Math.PI;
-        let F = 0.3 * Math.sin(m) + 0.15 * Math.sin(2 * m + 1.3) + 0.12 * Math.sin(M + 0.5);
+        let outShaftAngle = this.shaftPhO * 2 * Math.PI;
+        let inShaftAngle = this.shaftPhI * 2 * Math.PI;
+        let runout =
+          0.3 * Math.sin(outShaftAngle) +
+          0.15 * Math.sin(2 * outShaftAngle + 1.3) +
+          0.12 * Math.sin(inShaftAngle + 0.5);
         this.meshWob += (noise - this.meshWob) * 0.002;
-        this.meshPhase += A * (1 + 0.003 * this.meshWob + 0.004 * Math.sin(m + 2)) * dt;
+        this.meshPhase +=
+          meshHz * (1 + 0.003 * this.meshWob + 0.004 * Math.sin(outShaftAngle + 2)) * dt;
         if (this.meshPhase >= 1) {
           this.meshPhase -= 1;
         }
-        this.meshPhase2 += A * 1.12 * (1 + 0.003 * Math.sin(M)) * dt;
+        this.meshPhase2 += meshHz * 1.12 * (1 + 0.003 * Math.sin(inShaftAngle)) * dt;
         if (this.meshPhase2 >= 1) {
           this.meshPhase2 -= 1;
         }
-        let L = this.meshPhase * 2 * Math.PI;
-        let T = this.meshPhase2 * 2 * Math.PI;
-        let C = clamp(Math.abs(this.shaftT) / params.peakTorque, 0, 1.5);
-        let x = this.shaftT > 0 ? 1 : 0.45;
+        let meshAngle = this.meshPhase * 2 * Math.PI;
+        let meshAngle2 = this.meshPhase2 * 2 * Math.PI;
+        let torqueLevel = clamp(Math.abs(this.shaftT) / params.peakTorque, 0, 1.5);
+        let driveSide = this.shaftT > 0 ? 1 : 0.45;
         this.whineAm += (noise * 0.5 - this.whineAm) * 7e-4;
-        let R = clamp(1 + 9 * this.whineAm, 0.3, 1.8) * (1 + F);
-        let g = Math.min(1.4, Math.pow(p / 68, p < 68 ? 3 : 1.3));
-        let E = clamp(1 - A / 1e3, 0, 1);
-        let W = params.gearWhine * g * (0.03 + 0.36 * Math.pow(C, 0.7) * x) * R;
+        let wobble = clamp(1 + 9 * this.whineAm, 0.3, 1.8) * (1 + runout);
+        let speedGain = Math.min(1.4, Math.pow(outShaftHz / 68, outShaftHz < 68 ? 3 : 1.3));
+        let brightness = clamp(1 - meshHz / 1e3, 0, 1);
+        let whineAmp =
+          params.gearWhine *
+          speedGain *
+          (0.03 + 0.36 * Math.pow(torqueLevel, 0.7) * driveSide) *
+          wobble;
         if ((this.meshNzN++ & 63) === 0) {
-          this.meshNz.setBandpass(fs, Math.min(A, fs * 0.4), 6);
+          this.meshNz.setBandpass(fs, Math.min(meshHz, fs * 0.4), 6);
         }
-        let d =
+        let meshNoise =
           this.meshNz.process(noise) *
           params.gearWhine *
-          g *
-          (0.08 + 0.1 * E + 0.25 * Math.pow(1 - Math.min(1, C), 2)) *
-          clamp(R, 0.5, 1.5);
-        let P = w * (params.gearWhineTeeth?.[ctl.gear - 1] ?? params.gearWhineOrderIn);
-        this.meshPhaseIn += P * (1 + 0.003 * Math.sin(M + 1.7)) * dt;
+          speedGain *
+          (0.08 + 0.1 * brightness + 0.25 * Math.pow(1 - Math.min(1, torqueLevel), 2)) *
+          clamp(wobble, 0.5, 1.5);
+        let inMeshHz =
+          inShaftHz * (params.gearWhineTeeth?.[ctl.gear - 1] ?? params.gearWhineOrderIn);
+        this.meshPhaseIn += inMeshHz * (1 + 0.003 * Math.sin(inShaftAngle + 1.7)) * dt;
         if (this.meshPhaseIn >= 1) {
           this.meshPhaseIn -= 1;
         }
-        let S = this.meshPhaseIn * 2 * Math.PI;
-        let O = Math.min(1.4, Math.pow(P / 1500, 1.3));
-        let z =
+        let inMeshAngle = this.meshPhaseIn * 2 * Math.PI;
+        let inSpeedGain = Math.min(1.4, Math.pow(inMeshHz / 1500, 1.3));
+        let inWhineAmp =
           params.gearWhine *
           params.gearWhineIn *
-          O *
-          Math.min(1, g) *
-          (0.03 + 0.36 * Math.pow(C, 0.7) * x) *
-          (1 + 0.25 * Math.sin(M)) *
-          clamp(R, 0.5, 1.5);
-        let q =
-          W *
-            (Math.sin(L) +
-              (0.08 + 0.45 * E) * Math.sin(2 * L + 0.4) +
-              (0.035 + 0.35 * E) * Math.sin(3 * L + 1.1) +
-              (0.05 + 0.25 * E) * Math.sin(4 * L + 2) +
-              0.2 * E * Math.sin(5 * L + 2.6) +
-              0.25 * Math.sin(T)) +
-          z * (Math.sin(S) + 0.1 * Math.sin(2 * S + 0.9)) +
-          d;
-        let G = this.cabin1.process(q) * 2.2 + this.cabin2.process(q) * 1.6;
-        let tt = this.cabinBuf[this.cabinI];
-        let U = q * 0.6 + G + tt * 0.45;
-        this.cabinBuf[this.cabinI] = this.cabinLp + (U - this.cabinLp) * 0.35;
+          inSpeedGain *
+          Math.min(1, speedGain) *
+          (0.03 + 0.36 * Math.pow(torqueLevel, 0.7) * driveSide) *
+          (1 + 0.25 * Math.sin(inShaftAngle)) *
+          clamp(wobble, 0.5, 1.5);
+        let whine =
+          whineAmp *
+            (Math.sin(meshAngle) +
+              (0.08 + 0.45 * brightness) * Math.sin(2 * meshAngle + 0.4) +
+              (0.035 + 0.35 * brightness) * Math.sin(3 * meshAngle + 1.1) +
+              (0.05 + 0.25 * brightness) * Math.sin(4 * meshAngle + 2) +
+              0.2 * brightness * Math.sin(5 * meshAngle + 2.6) +
+              0.25 * Math.sin(meshAngle2)) +
+          inWhineAmp * (Math.sin(inMeshAngle) + 0.1 * Math.sin(2 * inMeshAngle + 0.9)) +
+          meshNoise;
+        let resonance = this.cabin1.process(whine) * 2.2 + this.cabin2.process(whine) * 1.6;
+        let echo = this.cabinBuf[this.cabinI];
+        let cabinOut = whine * 0.6 + resonance + echo * 0.45;
+        this.cabinBuf[this.cabinI] = this.cabinLp + (cabinOut - this.cabinLp) * 0.35;
         this.cabinLp = this.cabinBuf[this.cabinI];
         this.cabinI = (this.cabinI + 1) % this.cabinBuf.length;
-        this.whineOut = U * 0.36;
+        this.whineOut = cabinOut * 0.36;
       }
       if (params.induction === "super" && params.whine > 0) {
-        let a = (rpm / 60) * 2.8 * 4 * params.whinePitch;
-        this.whinePhase += a * dt;
+        let whineHz = (rpm / 60) * 2.8 * 4 * params.whinePitch;
+        this.whinePhase += whineHz * dt;
         if (this.whinePhase >= 1) {
           this.whinePhase -= 1;
         }
-        this.whinePhase2 += a * 1.004 * dt;
+        this.whinePhase2 += whineHz * 1.004 * dt;
         if (this.whinePhase2 >= 1) {
           this.whinePhase2 -= 1;
         }
-        let p = this.whinePhase * 2 * Math.PI;
-        let w = this.whinePhase2 * 2 * Math.PI;
-        let A =
-          Math.sin(p) +
-          load * (0.6 * Math.sin(2 * w) + 0.35 * Math.sin(3 * p) + 0.25 * Math.sin(4 * w));
-        let m = clamp((load - 0.08) / 0.25, 0, 1) * this.driven;
+        let angleA = this.whinePhase * 2 * Math.PI;
+        let angleB = this.whinePhase2 * 2 * Math.PI;
+        let wave =
+          Math.sin(angleA) +
+          load *
+            (0.6 * Math.sin(2 * angleB) +
+              0.35 * Math.sin(3 * angleA) +
+              0.25 * Math.sin(4 * angleB));
+        let gate = clamp((load - 0.08) / 0.25, 0, 1) * this.driven;
         induction +=
-          A *
+          wave *
           params.whine *
-          m *
+          gate *
           Math.pow(load, 1.2) *
           Math.pow(Math.min(1, revs * 1.1), 2.2) *
           0.16;
       } else if (params.induction === "turbo") {
-        let a = this.turbo;
-        if (params.whine > 0 && a > 0.02) {
-          let m = (200 + 3200 * a) * params.whinePitch;
-          this.whinePhase += m * dt;
+        let spool = this.turbo;
+        if (params.whine > 0 && spool > 0.02) {
+          let whineHz = (200 + 3200 * spool) * params.whinePitch;
+          this.whinePhase += whineHz * dt;
           if (this.whinePhase >= 1) {
             this.whinePhase -= 1;
           }
-          let M = this.whinePhase * 2 * Math.PI;
-          induction += (Math.sin(M) + 0.3 * Math.sin(2 * M)) * params.whine * a * a * 0.03;
+          let whineAngle = this.whinePhase * 2 * Math.PI;
+          induction +=
+            (Math.sin(whineAngle) + 0.3 * Math.sin(2 * whineAngle)) *
+            params.whine *
+            spool *
+            spool *
+            0.03;
         }
         this.whooshLp += 0.25 * (noise - this.whooshLp);
-        let p = 0.3 + 0.7 * Math.min(1, load * 1.5);
-        let w = 0;
+        let whooshGain = 0.3 + 0.7 * Math.min(1, load * 1.5);
+        let bovSound = 0;
         if (this.bovEnv > 0.002 && params.bov === "flutter") {
-          let m = clamp(a, 0, 1.2);
-          let M = 0.5 * m + 0.02;
-          let F = 0.6 * m * m;
-          let L = 0.15 * m * m;
-          let T = this.sFlow / M - 1;
-          let C =
+          let surgeSpool = clamp(spool, 0, 1.2);
+          let peakFlow = 0.5 * surgeSpool + 0.02;
+          let pressureRise = 0.6 * surgeSpool * surgeSpool;
+          let pressureBase = 0.15 * surgeSpool * surgeSpool;
+          let flowNorm = this.sFlow / peakFlow - 1;
+          let compressorPressure =
             this.sFlow >= 0
-              ? L + F * (1 + 1.5 * T - 0.5 * T * T * T)
-              : L + 0.5 * F * (this.sFlow / M) * (this.sFlow / M);
-          let x = 1.5 * (0.5 + 0.5 * m);
-          let R = 2 * Math.PI * params.flRate * 1.25 * (0.35 + 0.65 * m) * dt;
-          let g = (0.06 + 3 * load) * Math.sqrt(Math.max(0, this.sPress));
-          let E = x * (C - this.sPress) * R;
-          let W = ((this.sFlow - g) / x) * R;
-          this.sFlow = clamp(this.sFlow + E, -3, 3);
-          this.sPress = clamp(this.sPress + W, -0.5, 3);
-          let d = Math.max(0, -this.sFlow);
-          let P = Math.max(0, this.sFlow);
-          this.revS += (d - this.revS) * Math.min(1, dt / (d > this.revS ? 0.009 : 0.014));
-          let S = load > 0.2 || a < 0.06;
-          this.surgeFade += ((S ? 0 : 1) - this.surgeFade) * Math.min(1, dt / (S ? 0.06 : 0.01));
-          let O = this.surgeFade;
-          p = p + (0.35 + this.revS * 1 + P * 0.3 - p) * O;
-          let z = params.flPitch * (0.3 + 0.7 * a);
+              ? pressureBase +
+                pressureRise * (1 + 1.5 * flowNorm - 0.5 * flowNorm * flowNorm * flowNorm)
+              : pressureBase +
+                0.5 * pressureRise * (this.sFlow / peakFlow) * (this.sFlow / peakFlow);
+          let coupling = 1.5 * (0.5 + 0.5 * surgeSpool);
+          let step = 2 * Math.PI * params.flRate * 1.25 * (0.35 + 0.65 * surgeSpool) * dt;
+          let throttleFlow = (0.06 + 3 * load) * Math.sqrt(Math.max(0, this.sPress));
+          let flowDelta = coupling * (compressorPressure - this.sPress) * step;
+          let pressDelta = ((this.sFlow - throttleFlow) / coupling) * step;
+          this.sFlow = clamp(this.sFlow + flowDelta, -3, 3);
+          this.sPress = clamp(this.sPress + pressDelta, -0.5, 3);
+          let reverseFlow = Math.max(0, -this.sFlow);
+          let forwardFlow = Math.max(0, this.sFlow);
+          this.revS +=
+            (reverseFlow - this.revS) * Math.min(1, dt / (reverseFlow > this.revS ? 0.009 : 0.014));
+          let settled = load > 0.2 || spool < 0.06;
+          this.surgeFade +=
+            ((settled ? 0 : 1) - this.surgeFade) * Math.min(1, dt / (settled ? 0.06 : 0.01));
+          let fade = this.surgeFade;
+          whooshGain = whooshGain + (0.35 + this.revS * 1 + forwardFlow * 0.3 - whooshGain) * fade;
+          let surgeHz = params.flPitch * (0.3 + 0.7 * spool);
           if ((this.bovTick++ & 63) === 0) {
-            this.bovBp.setBandpass(fs, z, 5);
+            this.bovBp.setBandpass(fs, surgeHz, 5);
             this.bovBp2.setBandpass(fs, params.flPitchEnd, 4);
           }
-          this.surgePh += z * dt;
+          this.surgePh += surgeHz * dt;
           if (this.surgePh >= 1) {
             this.surgePh -= 1;
           }
-          let q = this.surgePh * 2 * Math.PI;
-          let G =
-            Math.sin(q) + 0.45 * Math.sin(2 * q) + 0.2 * Math.sin(3 * q) + 0.1 * Math.sin(4 * q);
-          let tt = (this.whooshLp * 0.6 + G * 0.25 * this.revS) * p * a * a;
-          let U = this.bovBp.process(tt) * 4;
-          let ft = (noise - this.whooshLp) * p * a * a * 0.6 * params.flHiss;
-          let J = this.bovBp2.process(Math.max(0, -W) * 25 * a);
-          w = (U + ft + J) * Math.min(1, this.bovStart / 0.6) * 1.8 * O * params.flLevel;
-          this.turbo *= 1 - dt / (1 + 0.6 * (1 - Math.min(1, d)));
-          if (S && O < 0.02) {
+          let surgeAngle = this.surgePh * 2 * Math.PI;
+          let surgeWave =
+            Math.sin(surgeAngle) +
+            0.45 * Math.sin(2 * surgeAngle) +
+            0.2 * Math.sin(3 * surgeAngle) +
+            0.1 * Math.sin(4 * surgeAngle);
+          let chuff =
+            (this.whooshLp * 0.6 + surgeWave * 0.25 * this.revS) * whooshGain * spool * spool;
+          let chuffOut = this.bovBp.process(chuff) * 4;
+          let hiss = (noise - this.whooshLp) * whooshGain * spool * spool * 0.6 * params.flHiss;
+          let ventBurst = this.bovBp2.process(Math.max(0, -pressDelta) * 25 * spool);
+          bovSound =
+            (chuffOut + hiss + ventBurst) *
+            Math.min(1, this.bovStart / 0.6) *
+            1.8 *
+            fade *
+            params.flLevel;
+          this.turbo *= 1 - dt / (1 + 0.6 * (1 - Math.min(1, reverseFlow)));
+          if (settled && fade < 0.02) {
             this.bovEnv = 0;
           }
         } else if (this.bovEnv > 0.002) {
-          let m = params.boost * a * a * 1.1;
-          let M = 2.5 * a * Math.max(0, 1 - this.ventP / Math.max(0.05, m));
-          let F = Math.sqrt(Math.max(0, this.ventP));
-          let L = 6 * this.ventV * F;
-          let T = 8 * load * F;
-          this.ventP = clamp(this.ventP + (M - L - T) * dt, 0, 3);
-          let C = load < 0.12 && this.ventP > 0.04 ? 1 : 0;
-          this.ventV += (C - this.ventV) * Math.min(1, dt / (C > this.ventV ? 0.025 : 0.05));
-          let x = this.ventV * Math.pow(this.ventP, 0.75);
-          this.jetS += (x - this.jetS) * Math.min(1, dt / 0.004);
+          let ventTarget = params.boost * spool * spool * 1.1;
+          let inflow = 2.5 * spool * Math.max(0, 1 - this.ventP / Math.max(0.05, ventTarget));
+          let pressureRoot = Math.sqrt(Math.max(0, this.ventP));
+          let ventOut = 6 * this.ventV * pressureRoot;
+          let throttleOut = 8 * load * pressureRoot;
+          this.ventP = clamp(this.ventP + (inflow - ventOut - throttleOut) * dt, 0, 3);
+          let valveTarget = load < 0.12 && this.ventP > 0.04 ? 1 : 0;
+          this.ventV +=
+            (valveTarget - this.ventV) *
+            Math.min(1, dt / (valveTarget > this.ventV ? 0.025 : 0.05));
+          let jet = this.ventV * Math.pow(this.ventP, 0.75);
+          this.jetS += (jet - this.jetS) * Math.min(1, dt / 0.004);
           if ((this.bovTick++ & 63) === 0) {
             this.bovBp.setBandpass(
               fs,
@@ -1753,28 +1841,28 @@ class EngineSynth {
               0.6,
             );
           }
-          let R = noise - this.whooshLp;
+          let hiss = noise - this.whooshLp;
           induction +=
-            (this.bovBp.process(noise) * 2.2 + R * 0.35) * this.jetS * 0.62 * params.flLevel;
+            (this.bovBp.process(noise) * 2.2 + hiss * 0.35) * this.jetS * 0.62 * params.flLevel;
           if (this.ventV < 0.01 && this.ventP < 0.02) {
             this.bovEnv = 0;
           }
         } else {
           this.revS = 0;
         }
-        induction += this.whooshLp * p * a * a * 0.06 + w;
+        induction += this.whooshLp * whooshGain * spool * spool * 0.06 + bovSound;
       }
       if (params.mguk > 0) {
-        let a = rpm * 0.16;
-        this.ersPhase += a * dt;
+        let ersHz = rpm * 0.16;
+        this.ersPhase += ersHz * dt;
         if (this.ersPhase >= 1) {
           this.ersPhase -= 1;
         }
-        let p = this.ersPhase * 2 * Math.PI;
-        let w = overrun ? 0.6 : load > 0.5 ? load * load : 0.03;
-        this.ersLevel += ((w - this.ersLevel) * dt) / 0.15;
+        let ersAngle = this.ersPhase * 2 * Math.PI;
+        let ersTarget = overrun ? 0.6 : load > 0.5 ? load * load : 0.03;
+        this.ersLevel += ((ersTarget - this.ersLevel) * dt) / 0.15;
         induction +=
-          (Math.sin(p) + 0.12 * Math.sin(2 * p)) *
+          (Math.sin(ersAngle) + 0.12 * Math.sin(2 * ersAngle)) *
           params.mguk *
           this.ersLevel *
           Math.min(1, revs * 1.5) *
@@ -1784,83 +1872,84 @@ class EngineSynth {
       if (params.scene !== "none") {
         this.sceneS += this.speed * dt;
         this.placeCar();
-        let a = -this.carX;
-        let p = 20 - this.carY;
-        let w = Math.min(450, Math.sqrt(a * a + p * p));
-        let m = 0.5 - 0.5 * ((Math.cos(this.carH) * a + Math.sin(this.carH) * p) / w);
-        let M = (tailL + tailR) * 0.5;
-        this.flyShadow += (M - this.flyShadow) * (1 - Math.exp((-2 * Math.PI * 1200) / fs));
-        let F =
-          (bay * 0.9 + this.flyShadow * 0.4) * (1 - m) +
-          (M * 1.1 + bay * 0.25) * m +
+        let dx = -this.carX;
+        let dy = 20 - this.carY;
+        let distance = Math.min(450, Math.sqrt(dx * dx + dy * dy));
+        let rearness =
+          0.5 - 0.5 * ((Math.cos(this.carH) * dx + Math.sin(this.carH) * dy) / distance);
+        let tailMono = (tailL + tailR) * 0.5;
+        this.flyShadow += (tailMono - this.flyShadow) * (1 - Math.exp((-2 * Math.PI * 1200) / fs));
+        let source =
+          (bay * 0.9 + this.flyShadow * 0.4) * (1 - rearness) +
+          (tailMono * 1.1 + bay * 0.25) * rearness +
           bodyRumble * 0.3;
-        this.flyBuf[this.flyW] = F;
+        this.flyBuf[this.flyW] = source;
         this.flyBang[this.flyW] = reportLive
-          ? (this.report.l + this.report.r) * 0.5 * (0.35 + 0.65 * m) +
+          ? (this.report.l + this.report.r) * 0.5 * (0.35 + 0.65 * rearness) +
             (this.report.tail[0] + this.report.tail[1]) *
               0.5 *
               ECHO_GAIN *
               params.popEcho *
               params.popEcho
           : 0;
-        let L = (w / SPEED_OF_SOUND) * fs;
-        let T = this.flyW - L;
-        let C = Math.floor(T);
-        let x = T - C;
-        let R = this.flyBuf.length - 1;
-        let g = this.flyBuf[(C + this.flyBuf.length) & R];
-        let E = this.flyBuf[(C + 1 + this.flyBuf.length) & R];
-        let W = this.flyBang[(C + this.flyBang.length) & R];
-        let d = this.flyBang[(C + 1 + this.flyBang.length) & R];
-        this.flyW = (this.flyW + 1) & R;
-        let P = g + (E - g) * x;
-        if (this.flyFilled < L) {
-          let Ft = this.flyFilled / L;
-          P = P * Ft + F * (1 - Ft);
+        let delaySamples = (distance / SPEED_OF_SOUND) * fs;
+        let readPos = this.flyW - delaySamples;
+        let index = Math.floor(readPos);
+        let frac = readPos - index;
+        let mask = this.flyBuf.length - 1;
+        let s0 = this.flyBuf[(index + this.flyBuf.length) & mask];
+        let s1 = this.flyBuf[(index + 1 + this.flyBuf.length) & mask];
+        let bang0 = this.flyBang[(index + this.flyBang.length) & mask];
+        let bang1 = this.flyBang[(index + 1 + this.flyBang.length) & mask];
+        this.flyW = (this.flyW + 1) & mask;
+        let heard = s0 + (s1 - s0) * frac;
+        if (this.flyFilled < delaySamples) {
+          let fadeIn = this.flyFilled / delaySamples;
+          heard = heard * fadeIn + source * (1 - fadeIn);
         }
         if (this.flyFilled < 1e7) {
           this.flyFilled++;
         }
-        let S = 14e3 / (1 + w / 20);
-        let O = 1 - Math.exp((-2 * Math.PI * S) / fs);
-        let z = Math.pow(Math.min(1, 20 / w), 0.8);
-        this.flyLp += (P - this.flyLp) * O;
-        P = this.flyLp * z * 2.8;
-        this.flyBangLp += (W + (d - W) * x - this.flyBangLp) * O;
-        let q = this.flyBangLp * z * POP_GAIN * params.master;
-        let G = (Math.atan2(this.carX, Math.max(1, p)) + Math.PI / 2) / 2;
-        let tt = P * Math.cos(G);
-        let U = P * Math.sin(G);
-        this.room.process(P * 0.5, this.roomOut);
-        tt += this.roomOut[0] * 0.12;
-        U += this.roomOut[1] * 0.12;
-        let ft = tt - this.dcX[0] + 0.995 * this.dcY[0];
-        this.dcX[0] = tt;
-        this.dcY[0] = ft;
-        let J = U - this.dcX[1] + 0.995 * this.dcY[1];
-        this.dcX[1] = U;
-        this.dcY[1] = J;
-        let bt = this.out(ft, 0, params);
-        let Pt = this.out(J, 1, params);
-        let St = Math.tanh(q * Math.cos(G));
-        let Bt = Math.tanh(q * Math.sin(G));
-        outL[u] = (bt + St) / (1 + bt * St);
-        outR[u] = (Pt + Bt) / (1 + Pt * Bt);
+        let cutoff = 14e3 / (1 + distance / 20);
+        let airCoef = 1 - Math.exp((-2 * Math.PI * cutoff) / fs);
+        let attenuation = Math.pow(Math.min(1, 20 / distance), 0.8);
+        this.flyLp += (heard - this.flyLp) * airCoef;
+        heard = this.flyLp * attenuation * 2.8;
+        this.flyBangLp += (bang0 + (bang1 - bang0) * frac - this.flyBangLp) * airCoef;
+        let bangHeard = this.flyBangLp * attenuation * POP_GAIN * params.master;
+        let panAngle = (Math.atan2(this.carX, Math.max(1, dy)) + Math.PI / 2) / 2;
+        let left = heard * Math.cos(panAngle);
+        let right = heard * Math.sin(panAngle);
+        this.room.process(heard * 0.5, this.roomOut);
+        left += this.roomOut[0] * 0.12;
+        right += this.roomOut[1] * 0.12;
+        let dcLeft = left - this.dcX[0] + 0.995 * this.dcY[0];
+        this.dcX[0] = left;
+        this.dcY[0] = dcLeft;
+        let dcRight = right - this.dcX[1] + 0.995 * this.dcY[1];
+        this.dcX[1] = right;
+        this.dcY[1] = dcRight;
+        let outLeft = this.out(dcLeft, 0, params);
+        let outRight = this.out(dcRight, 1, params);
+        let bangLeft = Math.tanh(bangHeard * Math.cos(panAngle));
+        let bangRight = Math.tanh(bangHeard * Math.sin(panAngle));
+        outL[i] = (outLeft + bangLeft) / (1 + outLeft * bangLeft);
+        outR[i] = (outRight + bangRight) / (1 + outRight * bangRight);
         continue;
       }
       let mic = params.mic;
       let roadL = 0;
       let roadR = 0;
       if (params.wind > 0 && this.speed > 0.5) {
-        let a = this.speed * 3.6;
-        let p = this.rng.next();
-        this.pk0 = 0.99886 * this.pk0 + p * 0.0555179;
-        this.pk1 = 0.99332 * this.pk1 + p * 0.0750759;
-        this.pk2 = 0.969 * this.pk2 + p * 0.153852;
-        this.pk3 = 0.8665 * this.pk3 + p * 0.3104856;
-        this.pk4 = 0.55 * this.pk4 + p * 0.5329522;
-        this.pk5 = -0.7616 * this.pk5 - p * 0.016898;
-        let w =
+        let kmh = this.speed * 3.6;
+        let white = this.rng.next();
+        this.pk0 = 0.99886 * this.pk0 + white * 0.0555179;
+        this.pk1 = 0.99332 * this.pk1 + white * 0.0750759;
+        this.pk2 = 0.969 * this.pk2 + white * 0.153852;
+        this.pk3 = 0.8665 * this.pk3 + white * 0.3104856;
+        this.pk4 = 0.55 * this.pk4 + white * 0.5329522;
+        this.pk5 = -0.7616 * this.pk5 - white * 0.016898;
+        let pink =
           (this.pk0 +
             this.pk1 +
             this.pk2 +
@@ -1868,55 +1957,57 @@ class EngineSynth {
             this.pk4 +
             this.pk5 +
             this.pk6 +
-            p * 0.5362) *
+            white * 0.5362) *
           0.11;
-        this.pk6 = p * 0.115926;
+        this.pk6 = white * 0.115926;
         if ((this.windN++ & 63) === 0) {
-          let g = 64 / fs;
-          this.wk0 += ((this.rng.next() - this.wk0) * g) / 0.35;
-          this.wk1 += ((this.rng.next() - this.wk1) * g) / 0.8;
-          this.wk2 += ((this.rng.next() - this.wk2) * g) / 1.6;
-          this.wkA += ((this.rng.next() - this.wkA) * g) / 0.5;
-          this.wkL += ((this.rng.next() - this.wkL) * g) / 0.9;
-          this.wkR += ((this.rng.next() - this.wkR) * g) / 0.9;
-          this.gust *= 1 - g / 0.6;
-          if (this.rng.next() > 0.985 - 0.01 * Math.min(1, a / 200)) {
+          let step = 64 / fs;
+          this.wk0 += ((this.rng.next() - this.wk0) * step) / 0.35;
+          this.wk1 += ((this.rng.next() - this.wk1) * step) / 0.8;
+          this.wk2 += ((this.rng.next() - this.wk2) * step) / 1.6;
+          this.wkA += ((this.rng.next() - this.wkA) * step) / 0.5;
+          this.wkL += ((this.rng.next() - this.wkL) * step) / 0.9;
+          this.wkR += ((this.rng.next() - this.wkR) * step) / 0.9;
+          this.gust *= 1 - step / 0.6;
+          if (this.rng.next() > 0.985 - 0.01 * Math.min(1, kmh / 200)) {
             this.gust = Math.min(1, this.gust + 0.5 + 0.5 * Math.abs(this.rng.next()));
           }
-          let E = Math.sqrt(Math.max(0.2, a / 120));
-          let W = clamp(170 * E * (1 + 0.18 * this.wk2), 100, 600);
-          let d = clamp(520 * E * (1 + 0.22 * this.wk1), 250, 1600);
-          let P = clamp(1250 * E * (1 + 0.3 * this.wk0 + 0.15 * this.gust), 500, 4200);
-          this.windLo.setBandpass(fs, W, 2.2);
-          this.windMid.setBandpass(fs, d, 3.5);
-          this.windHi.setBandpass(fs, P, 6);
+          let speedScale = Math.sqrt(Math.max(0.2, kmh / 120));
+          let loHz = clamp(170 * speedScale * (1 + 0.18 * this.wk2), 100, 600);
+          let midHz = clamp(520 * speedScale * (1 + 0.22 * this.wk1), 250, 1600);
+          let hiHz = clamp(1250 * speedScale * (1 + 0.3 * this.wk0 + 0.15 * this.gust), 500, 4200);
+          this.windLo.setBandpass(fs, loHz, 2.2);
+          this.windMid.setBandpass(fs, midHz, 3.5);
+          this.windHi.setBandpass(fs, hiHz, 6);
           this.windGlass.setBandpass(fs, 240 + 60 * this.wk2, 1.8);
-          this.tyreBp.setBandpass(fs, clamp(110 + 1.2 * a, 110, 420), 1.2);
+          this.tyreBp.setBandpass(fs, clamp(110 + 1.2 * kmh, 110, 420), 1.2);
         }
-        let A = params.openAir;
-        let m = Math.pow(Math.min(1, a / 320), 3);
-        let M = params.wind * m * (0.75 + 0.25 * this.wkA + 0.6 * this.gust);
-        let F = this.windLo.process(w);
-        let L = this.windMid.process(w);
-        let T = this.windHi.process(w);
-        let C;
-        if (A) {
-          this.windRum += (w - this.windRum) * 0.012;
-          let g = Math.tanh(this.windRum * 6) * 0.5;
-          C = (F * 2.6 + L * 2.2 + T * 1.3 * (0.6 + 0.4 * this.gust) + g) * M * 1.1;
+        let openAir = params.openAir;
+        let windCurve = Math.pow(Math.min(1, kmh / 320), 3);
+        let windAmp = params.wind * windCurve * (0.75 + 0.25 * this.wkA + 0.6 * this.gust);
+        let lo = this.windLo.process(pink);
+        let mid = this.windMid.process(pink);
+        let hi = this.windHi.process(pink);
+        let windSound;
+        if (openAir) {
+          this.windRum += (pink - this.windRum) * 0.012;
+          let rumble = Math.tanh(this.windRum * 6) * 0.5;
+          windSound =
+            (lo * 2.6 + mid * 2.2 + hi * 1.3 * (0.6 + 0.4 * this.gust) + rumble) * windAmp * 1.1;
         } else {
-          let g = F * 2.2 + L * 1.2 + this.windGlass.process(w) * 2.5;
-          this.windLp += (g - this.windLp) * 0.09;
-          C = (this.windLp * 1.4 + L * 0.25) * M * 0.9;
+          let cabinWind = lo * 2.2 + mid * 1.2 + this.windGlass.process(pink) * 2.5;
+          this.windLp += (cabinWind - this.windLp) * 0.09;
+          windSound = (this.windLp * 1.4 + mid * 0.25) * windAmp * 0.9;
         }
-        this.tyreHum += (clamp(30 + 0.6 * a, 30, 150) / fs) * 2 * Math.PI;
+        this.tyreHum += (clamp(30 + 0.6 * kmh, 30, 150) / fs) * 2 * Math.PI;
         if (this.tyreHum > Math.PI) {
           this.tyreHum -= 2 * Math.PI;
         }
-        let x = params.wind * Math.min(1, a / 220) * (A ? 0.45 : 0.4) * (0.85 + 0.15 * this.wkA);
-        let R = (this.tyreBp.process(w) * 2 + 0.12 * Math.sin(this.tyreHum)) * x * 0.4;
-        roadL = C * (1 + 0.25 * this.wkL) + R;
-        roadR = C * (1 + 0.25 * this.wkR) + R;
+        let tyreAmp =
+          params.wind * Math.min(1, kmh / 220) * (openAir ? 0.45 : 0.4) * (0.85 + 0.15 * this.wkA);
+        let tyre = (this.tyreBp.process(pink) * 2 + 0.12 * Math.sin(this.tyreHum)) * tyreAmp * 0.4;
+        roadL = windSound * (1 + 0.25 * this.wkL) + tyre;
+        roadR = windSound * (1 + 0.25 * this.wkR) + tyre;
       }
       let tailGain = 1 - 0.75 * mic;
       let bayGain = 0.35 + 0.65 * mic;
@@ -1944,10 +2035,10 @@ class EngineSynth {
       let reportL = 0;
       let reportR = 0;
       if (reportLive) {
-        let a = 1 - 0.6 * mic;
-        let p = ECHO_GAIN * params.popEcho * params.popEcho * (1 - this.tunnelS);
-        reportL = (this.report.l + this.report.tail[0] * p) * a;
-        reportR = (this.report.r + this.report.tail[1] * p) * a;
+        let reportGain = 1 - 0.6 * mic;
+        let echoGain = ECHO_GAIN * params.popEcho * params.popEcho * (1 - this.tunnelS);
+        reportL = (this.report.l + this.report.tail[0] * echoGain) * reportGain;
+        reportR = (this.report.r + this.report.tail[1] * echoGain) * reportGain;
         if (params.cabin > 0) {
           reportL = this.throughCabin(reportL, 2, params.cabin);
           reportR = this.throughCabin(reportR, 3, params.cabin);
@@ -1959,13 +2050,13 @@ class EngineSynth {
       this.room.process(roomIn, this.roomOut);
       if (tunnelMix > 0.002) {
         this.tunnelRoom.process(roomIn, this.tunnelOut);
-        let a = 1 + 0.8 * tunnelMix;
+        let dryGain = 1 + 0.8 * tunnelMix;
         mixL =
-          mixL * a +
+          mixL * dryGain +
           this.roomOut[0] * params.room * (1 - 0.5 * tunnelMix) +
           this.tunnelOut[0] * params.room * 3 * tunnelMix;
         mixR =
-          mixR * a +
+          mixR * dryGain +
           this.roomOut[1] * params.room * (1 - 0.5 * tunnelMix) +
           this.tunnelOut[1] * params.room * 3 * tunnelMix;
       } else {
@@ -1979,8 +2070,8 @@ class EngineSynth {
       this.dcX[1] = mixR;
       this.dcY[1] = dcR;
       let popGain = POP_GAIN * params.master;
-      outL[u] = Math.tanh(this.out(dcL, 0, params) * duckGain + reportL * popGain);
-      outR[u] = Math.tanh(this.out(dcR, 1, params) * duckGain + reportR * popGain);
+      outL[i] = Math.tanh(this.out(dcL, 0, params) * duckGain + reportL * popGain);
+      outR[i] = Math.tanh(this.out(dcR, 1, params) * duckGain + reportR * popGain);
     }
   }
 }

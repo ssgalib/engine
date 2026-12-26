@@ -26,338 +26,364 @@ let monoFont = { v: "monospace" };
 
 let TUNNEL_SLAPS = [17, 31, 44];
 
-let fmt = function (t, e = 0) {
-  return Number.isFinite(t) ? t.toFixed(e) : "-";
+let fmt = function (value, digits = 0) {
+  return Number.isFinite(value) ? value.toFixed(digits) : "-";
 };
 
-let signed = function (t, e = 0) {
-  return (t >= 0 ? "+" : "") + fmt(t, e);
+let signed = function (value, digits = 0) {
+  return (value >= 0 ? "+" : "") + fmt(value, digits);
 };
 
 class Dash {
   resize() {
-    let t = this.canvas;
-    let e = Math.min(2, window.devicePixelRatio || 1);
-    let i = Math.max(1, Math.round(t.clientWidth * e));
-    let s = Math.max(1, Math.round(t.clientHeight * e));
-    if (t.width !== i || t.height !== s) {
-      t.width = i;
-      t.height = s;
+    let canvas = this.canvas;
+    let dpr = Math.min(2, window.devicePixelRatio || 1);
+    let width = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    let height = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
     }
-    this.k = i / 1920;
+    this.k = width / 1920;
     this.bg = null;
   }
-  onState(t, e, i, s) {
-    let a = this.body;
-    let h = Math.max(0.004, Math.min(0.05, (e - this.lastMsg) / 1e3));
-    let l = ((t.rpm - this.lastRpm) * 2 * Math.PI) / 60 / h;
-    this.alpha += (l - this.alpha) * Math.min(1, h / 0.02);
-    this.lastRpm = t.rpm;
-    this.lastMsg = e;
-    let n = s.inertia * this.alpha + t.shaftT;
+  onState(msg, now, firing, cfg) {
+    let body = this.body;
+    let msgDt = Math.max(0.004, Math.min(0.05, (now - this.lastMsg) / 1e3));
+    let rawAlpha = ((msg.rpm - this.lastRpm) * 2 * Math.PI) / 60 / msgDt;
+    this.alpha += (rawAlpha - this.alpha) * Math.min(1, msgDt / 0.02);
+    this.lastRpm = msg.rpm;
+    this.lastMsg = now;
+    let reactionTorque = cfg.inertia * this.alpha + msg.shaftT;
     for (
-      this.rockTarget = 0.6 * Math.max(-0.17, Math.min(0.17, (-0.11 * n) / s.peakTorque)),
-        this.crankAt = t.crank,
-        this.crankT = e,
-        this.rpmAt = t.rpm;
-      this.msgT.length && e - this.msgT[0] > 1e3;
+      this.rockTarget =
+        0.6 * Math.max(-0.17, Math.min(0.17, (-0.11 * reactionTorque) / cfg.peakTorque)),
+        this.crankAt = msg.crank,
+        this.crankT = now,
+        this.rpmAt = msg.rpm;
+      this.msgT.length && now - this.msgT[0] > 1e3;
     ) {
       this.msgT.shift();
     }
-    this.msgT.push(e);
-    let o = Math.max(0.001, (6 * t.rpm) / 1e3);
-    if (t.fired) {
-      for (let h = 0; h < 16; h++) {
-        if (!(t.fired & (1 << h))) {
+    this.msgT.push(now);
+    let degPerMs = Math.max(0.001, (6 * msg.rpm) / 1e3);
+    if (msg.fired) {
+      for (let cyl = 0; cyl < 16; cyl++) {
+        if (!(msg.fired & (1 << cyl))) {
           continue;
         }
-        let l = i.find((t) => t.cyl === h);
-        let n = 0;
-        if (l) {
-          let e = s.layout === "rotary" ? 1080 : 720;
-          if ((n = ((((t.crank - l.angle) % e) + e) % e) / o) > 30) {
-            n = 0;
+        let event = firing.find((entry) => entry.cyl === cyl);
+        let delayMs = 0;
+        if (event) {
+          let cycleDeg = cfg.layout === "rotary" ? 1080 : 720;
+          if (
+            (delayMs =
+              ((((msg.crank - event.angle) % cycleDeg) + cycleDeg) % cycleDeg) / degPerMs) > 30
+          ) {
+            delayMs = 0;
           }
         }
-        let p = 4095 & this.evN++;
-        this.evT[p] = e - n;
-        this.evC[p] = h;
-        if (t.missed & (1 << h)) {
-          this.evM[p] = 1;
-          a.rockV += 0.72 * (Math.random() - 0.5);
+        let slot = 4095 & this.evN++;
+        this.evT[slot] = now - delayMs;
+        this.evC[slot] = cyl;
+        if (msg.missed & (1 << cyl)) {
+          this.evM[slot] = 1;
+          body.rockV += 0.72 * (Math.random() - 0.5);
           continue;
         }
-        this.evM[p] = 0;
-        let d = this.engine.fire(h, t.load, n / 1e3);
-        let u = clamp01(1.8 - t.rpm / s.idleRpm);
-        let f = s.sound?.idleRough ?? 1;
-        let m =
+        this.evM[slot] = 0;
+        let fireInfo = this.engine.fire(cyl, msg.load, delayMs / 1e3);
+        let idleness = clamp01(1.8 - msg.rpm / cfg.idleRpm);
+        let idleRough = cfg.sound?.idleRough ?? 1;
+        let kick =
           0.6 *
-          (s.layout === "rotary" ? 0.7 : Math.max(0.6, Math.min(1.6, Math.sqrt(4 / s.cylinders)))) *
-          (0.3 + 0.7 * t.load) *
-          (1 + (Math.random() - 0.5) * 1.5 * f * u) *
-          (1 / (1 + t.rpm / 1400)) *
-          (t.running ? 1 : 0.6);
-        a.rockV -= 4 * m;
-        a.nodV -= 2.6 * m * d.xn;
-        a.vx += 260 * d.side * m;
-        a.vy -= 380 * m;
-        this.cam.vx += (Math.random() - 0.5) * 60 * m;
-        this.cam.vy -= 70 * m;
+          (cfg.layout === "rotary"
+            ? 0.7
+            : Math.max(0.6, Math.min(1.6, Math.sqrt(4 / cfg.cylinders)))) *
+          (0.3 + 0.7 * msg.load) *
+          (1 + (Math.random() - 0.5) * 1.5 * idleRough * idleness) *
+          (1 / (1 + msg.rpm / 1400)) *
+          (msg.running ? 1 : 0.6);
+        body.rockV -= 4 * kick;
+        body.nodV -= 2.6 * kick * fireInfo.xn;
+        body.vx += 260 * fireInfo.side * kick;
+        body.vy -= 380 * kick;
+        this.cam.vx += (Math.random() - 0.5) * 60 * kick;
+        this.cam.vy -= 70 * kick;
       }
     }
-    if (t.pops > 0) {
-      this.engine.pop(t.popSize);
-      this.popT.push(e);
-      this.popN += t.pops;
-      let i = SHAKE * (200 + 900 * t.popSize);
-      this.cam.vx += (Math.random() - 0.5) * i;
-      this.cam.vy += (Math.random() - 0.5) * i;
-      a.vx += (Math.random() - 0.5) * i * 0.6;
-      a.vy -= 0.3 * i;
-      a.nodV += SHAKE * (1.2 + 2 * t.popSize);
+    if (msg.pops > 0) {
+      this.engine.pop(msg.popSize);
+      this.popT.push(now);
+      this.popN += msg.pops;
+      let popKick = SHAKE * (200 + 900 * msg.popSize);
+      this.cam.vx += (Math.random() - 0.5) * popKick;
+      this.cam.vy += (Math.random() - 0.5) * popKick;
+      body.vx += (Math.random() - 0.5) * popKick * 0.6;
+      body.vy -= 0.3 * popKick;
+      body.nodV += SHAKE * (1.2 + 2 * msg.popSize);
     }
-    if (t.cut !== this.wasCut) {
+    if (msg.cut !== this.wasCut) {
       this.cutFlips++;
-      let e = (t.cut ? 1 : -1) * SHAKE;
-      a.rockV += e * (2.5 + 2 * Math.random());
-      a.vx += (Math.random() - 0.5) * 260 * SHAKE;
-      a.vy += (Math.random() - 0.5) * 200 * SHAKE;
+      let cutKick = (msg.cut ? 1 : -1) * SHAKE;
+      body.rockV += cutKick * (2.5 + 2 * Math.random());
+      body.vx += (Math.random() - 0.5) * 260 * SHAKE;
+      body.vy += (Math.random() - 0.5) * 200 * SHAKE;
       this.cam.vx += (Math.random() - 0.5) * 380 * SHAKE;
       this.cam.vy += (Math.random() - 0.5) * 300 * SHAKE;
     }
-    if (t.cut && !this.wasCut) {
-      this.cutSpans.push([e, 1 / 0]);
+    if (msg.cut && !this.wasCut) {
+      this.cutSpans.push([now, 1 / 0]);
     }
-    if (!t.cut && this.wasCut && this.cutSpans.length) {
-      this.cutSpans[this.cutSpans.length - 1][1] = e;
+    if (!msg.cut && this.wasCut && this.cutSpans.length) {
+      this.cutSpans[this.cutSpans.length - 1][1] = now;
     }
-    this.wasCut = t.cut;
-    if (t.hiCam && !this.wasHi) {
-      this.camSpans.push([e, 1 / 0]);
+    this.wasCut = msg.cut;
+    if (msg.hiCam && !this.wasHi) {
+      this.camSpans.push([now, 1 / 0]);
       this.camFlash = 1;
-      a.nodV += 1.5 * SHAKE;
+      body.nodV += 1.5 * SHAKE;
       this.cam.vy += 160 * SHAKE;
     }
-    if (!t.hiCam && this.wasHi && this.camSpans.length) {
-      this.camSpans[this.camSpans.length - 1][1] = e;
+    if (!msg.hiCam && this.wasHi && this.camSpans.length) {
+      this.camSpans[this.camSpans.length - 1][1] = now;
     }
-    this.wasHi = t.hiCam;
+    this.wasHi = msg.hiCam;
   }
-  draw(t) {
-    let { g: e } = this;
-    let { cfg: i, state: s, dt: a } = t;
-    let h = performance.now();
-    for (this.t += a, this.frameT.push(h); this.frameT.length && h - this.frameT[0] > 1e3;) {
+  draw(frame) {
+    let { g: ctx } = this;
+    let { cfg, state, dt } = frame;
+    let now = performance.now();
+    for (this.t += dt, this.frameT.push(now); this.frameT.length && now - this.frameT[0] > 1e3;) {
       this.frameT.shift();
     }
-    for (; this.msgT.length && h - this.msgT[0] > 1e3;) {
+    for (; this.msgT.length && now - this.msgT[0] > 1e3;) {
       this.msgT.shift();
     }
-    e.setTransform(this.k, 0, 0, this.k, 0, 0);
+    ctx.setTransform(this.k, 0, 0, this.k, 0, 0);
     if (!this.bg) {
       this.bg = this.grid();
     }
-    e.drawImage(this.bg, 0, 0, 1920, 1080);
-    let l = Math.max(0, s.rpm);
-    this.needle += (l - this.needle) * Math.min(1, a / 0.035);
-    if (l >= this.peak || h - this.peakT > 1500) {
-      this.peak = l;
-      this.peakT = h;
+    ctx.drawImage(this.bg, 0, 0, 1920, 1080);
+    let rpm = Math.max(0, state.rpm);
+    this.needle += (rpm - this.needle) * Math.min(1, dt / 0.035);
+    if (rpm >= this.peak || now - this.peakT > 1500) {
+      this.peak = rpm;
+      this.peakT = now;
     }
-    let n = i.layout === "rotary" ? 1080 : 720;
-    let o = (this.crankAt + 6 * this.rpmAt * ((h - this.crankT) / 1e3) + 10800) % n;
-    let r = o - this.lastCrank;
-    if (r < 0) {
-      r += n;
+    let cycleDeg = cfg.layout === "rotary" ? 1080 : 720;
+    let crankDeg = (this.crankAt + 6 * this.rpmAt * ((now - this.crankT) / 1e3) + 10800) % cycleDeg;
+    let sweepDeg = crankDeg - this.lastCrank;
+    if (sweepDeg < 0) {
+      sweepDeg += cycleDeg;
     }
-    if (!s.running && l < 30) {
-      r = 0;
+    if (!state.running && rpm < 30) {
+      sweepDeg = 0;
     }
-    r = Math.max(r, 6 * l * a);
-    this.lastCrank = o;
-    this.shake(t, l, o, a);
-    let c = s.running ? clamp01(0.75 * s.load + (l / i.redline) * 0.55 - 0.12) : 0;
-    this.heat += (c - this.heat) * Math.min(1, a / (c > this.heat ? 2.2 : 7));
-    this.dtLast = a;
-    this.tunnelS += ((t.tunnel ? 1 : 0) - this.tunnelS) * Math.min(1, a / 0.45);
-    this.tunnelOff = (this.tunnelOff + s.speed * a) % 6;
-    if (s.gear !== this.lastGear) {
+    sweepDeg = Math.max(sweepDeg, 6 * rpm * dt);
+    this.lastCrank = crankDeg;
+    this.shake(frame, rpm, crankDeg, dt);
+    let heatTarget = state.running
+      ? clamp01(0.75 * state.load + (rpm / cfg.redline) * 0.55 - 0.12)
+      : 0;
+    this.heat += (heatTarget - this.heat) * Math.min(1, dt / (heatTarget > this.heat ? 2.2 : 7));
+    this.dtLast = dt;
+    this.tunnelS += ((frame.tunnel ? 1 : 0) - this.tunnelS) * Math.min(1, dt / 0.45);
+    this.tunnelOff = (this.tunnelOff + state.speed * dt) % 6;
+    if (state.gear !== this.lastGear) {
       this.gearFrom = this.lastGear;
-      this.gearDir = s.gear > this.lastGear ? 1 : -1;
+      this.gearDir = state.gear > this.lastGear ? 1 : -1;
       this.gearAnim = 0;
-      this.body.rockV += SHAKE * this.gearDir * (4 + 4 * s.load);
+      this.body.rockV += SHAKE * this.gearDir * (4 + 4 * state.load);
       this.body.vy += 260 * SHAKE;
-      this.cam.vy += SHAKE * (520 + 300 * s.load);
+      this.cam.vy += SHAKE * (520 + 300 * state.load);
       this.cam.vx += SHAKE * this.gearDir * 300;
-      if (s.gear > this.lastGear && this.lastGear > 0) {
+      if (state.gear > this.lastGear && this.lastGear > 0) {
         this.wash = 1;
       }
-      this.lastGear = s.gear;
+      this.lastGear = state.gear;
     }
-    this.gearAnim = Math.min(1, this.gearAnim + a / 0.16);
-    this.wash = Math.max(0, this.wash - a / 0.25);
-    this.camS += ((s.hiCam ? 1 : 0) - this.camS) * Math.min(1, a / 0.05);
-    this.camFlash = Math.max(0, this.camFlash - a / 0.45);
-    if (s.scene !== this.scene) {
-      this.scene = s.scene;
+    this.gearAnim = Math.min(1, this.gearAnim + dt / 0.16);
+    this.wash = Math.max(0, this.wash - dt / 0.25);
+    this.camS += ((state.hiCam ? 1 : 0) - this.camS) * Math.min(1, dt / 0.05);
+    this.camFlash = Math.max(0, this.camFlash - dt / 0.45);
+    if (state.scene !== this.scene) {
+      this.scene = state.scene;
       this.rings = [];
     }
     if (this.tunnelS > 0.01) {
-      this.tunnel(s.scene !== "none");
+      this.tunnel(state.scene !== "none");
     }
-    this.scale(t);
-    if (s.scene === "none") {
-      let h = this.engine;
-      h.build(i, t.firing);
-      if (this.fitKey !== h.key) {
-        this.fitKey = h.key;
-        h.fit(970, 474, 760, 540, 70);
+    this.scale(frame);
+    if (state.scene === "none") {
+      let engine = this.engine;
+      engine.build(cfg, frame.firing);
+      if (this.fitKey !== engine.key) {
+        this.fitKey = engine.key;
+        engine.fit(970, 474, 760, 540, 70);
       }
-      let n = h.P.ox;
-      let c = h.P.oy;
-      h.P.ox += this.body.x + this.imb[0];
-      h.P.oy += this.body.y + this.imb[1];
-      h.P.setRock(this.body.rock, this.body.nod + this.free[0], this.free[1]);
-      h.draw(e, {
-        cfg: i,
-        induction: t.induction,
-        flash: t.flash,
-        crankDeg: o,
-        sweepDeg: r,
-        rpm: l,
-        load: s.load,
-        turbo: s.turbo,
-        clutch: s.clutch,
+      let savedOx = engine.P.ox;
+      let savedOy = engine.P.oy;
+      engine.P.ox += this.body.x + this.imb[0];
+      engine.P.oy += this.body.y + this.imb[1];
+      engine.P.setRock(this.body.rock, this.body.nod + this.free[0], this.free[1]);
+      engine.draw(ctx, {
+        cfg,
+        induction: frame.induction,
+        flash: frame.flash,
+        crankDeg,
+        sweepDeg,
+        rpm,
+        load: state.load,
+        turbo: state.turbo,
+        clutch: state.clutch,
         heat: this.heat,
         cam: this.camS,
         camFlash: this.camFlash,
-        dt: a,
+        dt,
       });
-      h.P.ox = n;
-      h.P.oy = c;
-      for (let d of h.labels) {
-        let e = t.flash[d.cyl] ?? 0;
-        this.mono(String(d.cyl + 1), d.x, d.y, e > 0.15 ? HOT : INK_DIM, "center", 13, 600);
+      engine.P.ox = savedOx;
+      engine.P.oy = savedOy;
+      for (let label of engine.labels) {
+        let flash = frame.flash[label.cyl] ?? 0;
+        this.mono(
+          String(label.cyl + 1),
+          label.x,
+          label.y,
+          flash > 0.15 ? HOT : INK_DIM,
+          "center",
+          13,
+          600,
+        );
       }
     } else {
-      this.drawScene(t, a, h);
+      this.drawScene(frame, dt, now);
     }
-    this.needleDraw(t);
-    this.readouts(t, l);
-    this.tape(t, h, o, r);
-    this.live(t, r);
-    this.spectrum(t);
-    this.gearChart(t);
-    this.scope(t);
+    this.needleDraw(frame);
+    this.readouts(frame, rpm);
+    this.tape(frame, now, crankDeg, sweepDeg);
+    this.live(frame, sweepDeg);
+    this.spectrum(frame);
+    this.gearChart(frame);
+    this.scope(frame);
     this.mono("keir.is/revving  \xb7  @probabletrain", 960, 918, INK_DIM, "center", 15, 500);
-    this.corner(t);
+    this.corner(frame);
     if (this.wash > 0) {
-      e.globalCompositeOperation = "lighter";
-      e.fillStyle = "rgba(255,90,31,".concat(0.09 * this.wash, ")");
-      e.fillRect(0, 0, 1920, 1080);
-      e.globalCompositeOperation = "source-over";
+      ctx.globalCompositeOperation = "lighter";
+      ctx.fillStyle = "rgba(255,90,31,".concat(0.09 * this.wash, ")");
+      ctx.fillRect(0, 0, 1920, 1080);
+      ctx.globalCompositeOperation = "source-over";
     }
     if (this.camFlash > 0) {
-      e.globalCompositeOperation = "lighter";
-      e.fillStyle = "rgba(255,178,26,".concat(
+      ctx.globalCompositeOperation = "lighter";
+      ctx.fillStyle = "rgba(255,178,26,".concat(
         (0.08 * this.camFlash * this.camFlash).toFixed(3),
         ")",
       );
-      e.fillRect(0, 0, 1920, 1080);
-      e.globalCompositeOperation = "source-over";
+      ctx.fillRect(0, 0, 1920, 1080);
+      ctx.globalCompositeOperation = "source-over";
     }
-    if (s.cut) {
-      e.fillStyle = "rgba(255,42,26,".concat((0.04 + 0.03 * Math.sin(60 * this.t)).toFixed(3), ")");
-      e.fillRect(0, 0, 1920, 1080);
+    if (state.cut) {
+      ctx.fillStyle = "rgba(255,42,26,".concat(
+        (0.04 + 0.03 * Math.sin(60 * this.t)).toFixed(3),
+        ")",
+      );
+      ctx.fillRect(0, 0, 1920, 1080);
     }
   }
-  shake(t, e, i, s) {
-    let { cfg: a, state: h } = t;
-    let l = this.body;
-    let n = this.cam;
-    let o = s / 4;
-    let r = (t, e, i, s, a) => {
-      let h = 2 * Math.PI * s;
-      return -h * h * (t - i) - 2 * a * h * e;
+  shake(frame, rpm, crankDeg, dt) {
+    let { cfg, state } = frame;
+    let body = this.body;
+    let cam = this.cam;
+    let subDt = dt / 4;
+    let springAccel = (pos, vel, rest, freqHz, damping) => {
+      let omega = 2 * Math.PI * freqHz;
+      return -omega * omega * (pos - rest) - 2 * damping * omega * vel;
     };
-    for (let t = 0; t < 4; t++) {
-      l.rockV += r(l.rock, l.rockV, this.rockTarget, 6.5, 0.2) * o;
-      l.rock += l.rockV * o;
-      l.nodV += r(l.nod, l.nodV, 0, 8, 0.22) * o;
-      l.nod += l.nodV * o;
-      l.vx += r(l.x, l.vx, 0, 11, 0.22) * o;
-      l.vy += r(l.y, l.vy, 0, 11, 0.22) * o;
-      l.x += l.vx * o;
-      l.y += l.vy * o;
-      n.vx += r(n.x, n.vx, 0, 9, 0.3) * o;
-      n.vy += r(n.y, n.vy, 0, 9, 0.3) * o;
-      n.x += n.vx * o;
-      n.y += n.vy * o;
+    for (let step = 0; step < 4; step++) {
+      body.rockV += springAccel(body.rock, body.rockV, this.rockTarget, 6.5, 0.2) * subDt;
+      body.rock += body.rockV * subDt;
+      body.nodV += springAccel(body.nod, body.nodV, 0, 8, 0.22) * subDt;
+      body.nod += body.nodV * subDt;
+      body.vx += springAccel(body.x, body.vx, 0, 11, 0.22) * subDt;
+      body.vy += springAccel(body.y, body.vy, 0, 11, 0.22) * subDt;
+      body.x += body.vx * subDt;
+      body.y += body.vy * subDt;
+      cam.vx += springAccel(cam.x, cam.vx, 0, 9, 0.3) * subDt;
+      cam.vy += springAccel(cam.y, cam.vy, 0, 9, 0.3) * subDt;
+      cam.x += cam.vx * subDt;
+      cam.y += cam.vy * subDt;
     }
-    l.rock = Math.max(-0.3, Math.min(0.3, l.rock));
-    l.nod = Math.max(-0.14, Math.min(0.14, l.nod));
-    l.x = Math.max(-36, Math.min(36, l.x));
-    l.y = Math.max(-36, Math.min(36, l.y));
-    n.x = Math.max(-16, Math.min(16, n.x));
-    n.y = Math.max(-16, Math.min(16, n.y));
-    if (h.cut) {
-      n.vx += (Math.random() - 0.5) * 140 * SHAKE;
-      n.vy += (Math.random() - 0.5) * 140 * SHAKE;
+    body.rock = Math.max(-0.3, Math.min(0.3, body.rock));
+    body.nod = Math.max(-0.14, Math.min(0.14, body.nod));
+    body.x = Math.max(-36, Math.min(36, body.x));
+    body.y = Math.max(-36, Math.min(36, body.y));
+    cam.x = Math.max(-16, Math.min(16, cam.x));
+    cam.y = Math.max(-16, Math.min(16, cam.y));
+    if (state.cut) {
+      cam.vx += (Math.random() - 0.5) * 140 * SHAKE;
+      cam.vy += (Math.random() - 0.5) * 140 * SHAKE;
     }
-    let c = clamp01(e / a.redline);
-    let p = e > 60 ? 0.6 * (0.3 + 0.7 * c) * (0.75 + 0.25 * h.load) : 0;
-    let d = (function (t, e) {
-      let i = [Math.cos(e), Math.sin(e)];
-      let s = [Math.cos(2 * e), Math.sin(2 * e)];
-      let a = complexMul(t.p1, i);
-      let h = complexMul(t.c1, i);
+    let rpmFrac = clamp01(rpm / cfg.redline);
+    let vibAmp = rpm > 60 ? 0.6 * (0.3 + 0.7 * rpmFrac) * (0.75 + 0.25 * state.load) : 0;
+    let vib = (function (coeffs, theta) {
+      let first = [Math.cos(theta), Math.sin(theta)];
+      let second = [Math.cos(2 * theta), Math.sin(2 * theta)];
+      let primary = complexMul(coeffs.p1, first);
+      let couple = complexMul(coeffs.c1, first);
       return {
-        y: a[0] + complexMul(t.f2y, s)[0],
-        z: a[1] + complexMul(t.f2z, s)[0],
-        yaw: h[0] + complexMul(t.c2y, s)[0],
-        pitch: h[1] + complexMul(t.c2z, s)[0],
+        y: primary[0] + complexMul(coeffs.f2y, second)[0],
+        z: primary[1] + complexMul(coeffs.f2z, second)[0],
+        yaw: couple[0] + complexMul(coeffs.c2y, second)[0],
+        pitch: couple[1] + complexMul(coeffs.c2z, second)[0],
       };
-    })(this.engine.vib, i * DEG);
-    let u = this.engine.P;
-    let f = 0.45 * d.y * p;
-    let m = 0.45 * d.z * p;
-    this.free = [0.13 * d.pitch * p, 0.13 * d.yaw * p];
-    this.imb = [u.px(0, f, m) - u.px(0, 0, 0), u.py(0, f, m) - u.py(0, 0, 0)];
-    let g = Math.max(0.6, Math.min(1.6, Math.sqrt(4 / a.cylinders)));
-    let v = h.running ? 0.6 * g * (0.3 + 2 * c * (0.2 + 0.8 * h.load)) : 0;
-    let b = (i * DEG * a.cylinders) / 2;
-    let x = n.x + 0.15 * l.x + 0.35 * this.imb[0] + v * Math.sin(0.5 * b + 0.7);
+    })(this.engine.vib, crankDeg * DEG);
+    let proj = this.engine.P;
+    let offY = 0.45 * vib.y * vibAmp;
+    let offZ = 0.45 * vib.z * vibAmp;
+    this.free = [0.13 * vib.pitch * vibAmp, 0.13 * vib.yaw * vibAmp];
+    this.imb = [
+      proj.px(0, offY, offZ) - proj.px(0, 0, 0),
+      proj.py(0, offY, offZ) - proj.py(0, 0, 0),
+    ];
+    let cylFactor = Math.max(0.6, Math.min(1.6, Math.sqrt(4 / cfg.cylinders)));
+    let buzz = state.running ? 0.6 * cylFactor * (0.3 + 2 * rpmFrac * (0.2 + 0.8 * state.load)) : 0;
+    let firePhase = (crankDeg * DEG * cfg.cylinders) / 2;
+    let x = cam.x + 0.15 * body.x + 0.35 * this.imb[0] + buzz * Math.sin(0.5 * firePhase + 0.7);
     let y =
-      n.y + 0.15 * l.y + 0.35 * this.imb[1] + 40 * (l.rock - this.rockTarget) + v * Math.cos(b);
+      cam.y +
+      0.15 * body.y +
+      0.35 * this.imb[1] +
+      40 * (body.rock - this.rockTarget) +
+      buzz * Math.cos(firePhase);
     if (this.stage) {
-      let t = this.stage.clientWidth / 1920;
+      let pxScale = this.stage.clientWidth / 1920;
       this.stage.style.transform = "translate3d("
-        .concat((x * t).toFixed(2), "px, ")
-        .concat((y * t).toFixed(2), "px, 0)");
+        .concat((x * pxScale).toFixed(2), "px, ")
+        .concat((y * pxScale).toFixed(2), "px, 0)");
     }
   }
-  tunnel(t) {
-    let e = this.g;
-    let i = this.tunnelS;
-    e.fillStyle = "rgba(120,52,10,".concat((0.22 * i).toFixed(3), ")");
-    e.fillRect(0, 0, 1920, 1080);
-    let s = radialSprite("sodium", [
+  tunnel(withScene) {
+    let ctx = this.g;
+    let strength = this.tunnelS;
+    ctx.fillStyle = "rgba(120,52,10,".concat((0.22 * strength).toFixed(3), ")");
+    ctx.fillRect(0, 0, 1920, 1080);
+    let sodiumSprite = radialSprite("sodium", [
       [0, "rgba(255,170,60,1)"],
       [0.25, "rgba(255,120,30,0.35)"],
       [1, "rgba(255,90,20,0)"],
     ]);
-    let a = (t) => {
-      e.beginPath();
-      e.moveTo(960 - 4.5 * t, 460 + 1.3 * t);
-      e.lineTo(960 - 4.5 * t, 460 - 2.2 * t);
-      e.arc(960, 460 - 2.2 * t, 4.5 * t, Math.PI, 0);
-      e.lineTo(960 + 4.5 * t, 460 + 1.3 * t);
+    let archPath = (size) => {
+      ctx.beginPath();
+      ctx.moveTo(960 - 4.5 * size, 460 + 1.3 * size);
+      ctx.lineTo(960 - 4.5 * size, 460 - 2.2 * size);
+      ctx.arc(960, 460 - 2.2 * size, 4.5 * size, Math.PI, 0);
+      ctx.lineTo(960 + 4.5 * size, 460 + 1.3 * size);
     };
-    e.strokeStyle = "rgba(230,227,218,".concat((0.12 * i).toFixed(3), ")");
-    e.lineWidth = 1;
-    e.beginPath();
-    for (let [t, s] of [
+    ctx.strokeStyle = "rgba(230,227,218,".concat((0.12 * strength).toFixed(3), ")");
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let [rayX, rayY] of [
       [-4.5, -1.3],
       [4.5, -1.3],
       [-4.5, 2.2],
@@ -366,175 +392,175 @@ class Dash {
       [3.18, 5.38],
       [0, 6.7],
     ]) {
-      e.moveTo(960 + (520 * t) / 1.4, 460 - (520 * s) / 1.4);
-      e.lineTo(960, 460);
+      ctx.moveTo(960 + (520 * rayX) / 1.4, 460 - (520 * rayY) / 1.4);
+      ctx.lineTo(960, 460);
     }
-    e.stroke();
-    for (let t = 26; t >= 0; t--) {
-      let h = 1.4 + 6 * t - this.tunnelOff;
-      if (h < 1.1) {
+    ctx.stroke();
+    for (let ring = 26; ring >= 0; ring--) {
+      let depth = 1.4 + 6 * ring - this.tunnelOff;
+      if (depth < 1.1) {
         continue;
       }
-      let l = 520 / h;
-      let n = clamp01((h - 1.1) / 2.5) * clamp01(1 - h / 150) * i;
-      if (!(n < 0.01)) {
-        a(l);
-        e.strokeStyle = "rgba(230,227,218,".concat((0.3 * n).toFixed(3), ")");
-        e.lineWidth = Math.max(1, 0.06 * l);
-        e.stroke();
-        e.globalCompositeOperation = "lighter";
-        for (let t of [-3.18, 3.18]) {
-          let i = 960 + l * t;
-          let a = 460 - 5.38 * l;
-          let h = Math.min(300, 2.4 * l);
-          e.globalAlpha = 0.85 * n;
-          e.drawImage(s, i - h / 2, a - h / 2, h, h);
-          e.fillStyle = "rgba(255,220,150,1)";
-          e.fillRect(i - 0.12 * l, a - 0.05 * l, 0.24 * l, 0.1 * l);
+      let size = 520 / depth;
+      let alpha = clamp01((depth - 1.1) / 2.5) * clamp01(1 - depth / 150) * strength;
+      if (!(alpha < 0.01)) {
+        archPath(size);
+        ctx.strokeStyle = "rgba(230,227,218,".concat((0.3 * alpha).toFixed(3), ")");
+        ctx.lineWidth = Math.max(1, 0.06 * size);
+        ctx.stroke();
+        ctx.globalCompositeOperation = "lighter";
+        for (let side of [-3.18, 3.18]) {
+          let lampX = 960 + size * side;
+          let lampY = 460 - 5.38 * size;
+          let glow = Math.min(300, 2.4 * size);
+          ctx.globalAlpha = 0.85 * alpha;
+          ctx.drawImage(sodiumSprite, lampX - glow / 2, lampY - glow / 2, glow, glow);
+          ctx.fillStyle = "rgba(255,220,150,1)";
+          ctx.fillRect(lampX - 0.12 * size, lampY - 0.05 * size, 0.24 * size, 0.1 * size);
         }
-        e.globalAlpha = 1;
-        e.globalCompositeOperation = "source-over";
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
       }
     }
     this.mono(
       "in the tunnel \xb7 walls 9 m \xb7 slaps 17 31 44 ms \xb7 flutter 26.4 ms \xb7 RT60 ≈ 3.9 s",
       1872,
       116,
-      "rgba(255,170,80,".concat(i.toFixed(3), ")"),
+      "rgba(255,170,80,".concat(strength.toFixed(3), ")"),
       "right",
       13,
       600,
     );
   }
   grid() {
-    let t = document.createElement("canvas");
-    t.width = Math.round(1920 * this.k);
-    t.height = Math.round(1080 * this.k);
-    let e = t.getContext("2d");
-    e.scale(this.k, this.k);
-    e.fillStyle = "#0a0b0c";
-    e.fillRect(0, 0, 1920, 1080);
-    e.fillStyle = "rgba(230,227,218,0.07)";
-    for (let t = 24; t < 1920; t += 24) {
-      for (let i = 24; i < 1080; i += 24) {
-        e.fillRect(t, i, 1, 1);
+    let canvas = document.createElement("canvas");
+    canvas.width = Math.round(1920 * this.k);
+    canvas.height = Math.round(1080 * this.k);
+    let ctx = canvas.getContext("2d");
+    ctx.scale(this.k, this.k);
+    ctx.fillStyle = "#0a0b0c";
+    ctx.fillRect(0, 0, 1920, 1080);
+    ctx.fillStyle = "rgba(230,227,218,0.07)";
+    for (let x = 24; x < 1920; x += 24) {
+      for (let y = 24; y < 1080; y += 24) {
+        ctx.fillRect(x, y, 1, 1);
       }
     }
-    e.fillStyle = "rgba(230,227,218,0.16)";
-    for (let t = 120; t < 1920; t += 120) {
-      for (let i = 120; i < 1080; i += 120) {
-        e.fillRect(t - 3, i, 7, 1);
-        e.fillRect(t, i - 3, 1, 7);
+    ctx.fillStyle = "rgba(230,227,218,0.16)";
+    for (let x = 120; x < 1920; x += 120) {
+      for (let y = 120; y < 1080; y += 120) {
+        ctx.fillRect(x - 3, y, 7, 1);
+        ctx.fillRect(x, y - 3, 1, 7);
       }
     }
-    return t;
+    return canvas;
   }
-  head(t, e, i, s, a = "") {
-    let h = this.g;
-    this.mono(t, e, i, INK_DIM, "left", 12, 500);
-    if (a) {
-      this.mono(a, e + s, i, INK_GHOST, "right", 12, 500);
+  head(title, x, y, width, note = "") {
+    let ctx = this.g;
+    this.mono(title, x, y, INK_DIM, "left", 12, 500);
+    if (note) {
+      this.mono(note, x + width, y, INK_GHOST, "right", 12, 500);
     }
-    h.fillStyle = INK_FAINT;
-    h.fillRect(e, i + 10, s, 1);
+    ctx.fillStyle = INK_FAINT;
+    ctx.fillRect(x, y + 10, width, 1);
   }
-  rmax(t) {
-    let e = t.redline > 1e4 ? 2e3 : 1e3;
-    return Math.ceil((1.08 * t.redline) / e) * e;
+  rmax(cfg) {
+    let step = cfg.redline > 1e4 ? 2e3 : 1e3;
+    return Math.ceil((1.08 * cfg.redline) / step) * step;
   }
-  ang(t, e) {
-    return (135 + 270 * clamp01(t / e)) * DEG;
+  ang(rpm, maxRpm) {
+    return (135 + 270 * clamp01(rpm / maxRpm)) * DEG;
   }
-  scale(t) {
-    let i = this.g;
-    let { cfg: s } = t;
-    let a = this.rmax(s);
-    let h = (a > 1e4 ? 2e3 : 1e3) / 10;
-    let l = s.redline;
-    let n = this.needle;
-    for (let t = 0; t <= a + 1; t += h) {
-      let e = this.ang(t, a);
-      let s = Math.round(t / h);
-      let o = s % 10 == 0;
-      let r = s % 5 == 0;
-      let c = t <= n;
-      let p = o ? 26 : r ? 16 : 9;
-      let d = Math.cos(e);
-      let u = Math.sin(e);
-      i.beginPath();
-      i.moveTo(960 + 350 * d, 470 + 350 * u);
-      i.lineTo(960 + d * (350 + p), 470 + u * (350 + p));
-      i.strokeStyle = t >= l ? (c ? AMBER : HOT) : c ? INK : INK_GHOST;
-      i.lineWidth = o ? 3 : c ? 2 : 1.2;
-      i.stroke();
-      if (o) {
+  scale(frame) {
+    let ctx = this.g;
+    let { cfg } = frame;
+    let maxRpm = this.rmax(cfg);
+    let tickStep = (maxRpm > 1e4 ? 2e3 : 1e3) / 10;
+    let redline = cfg.redline;
+    let needle = this.needle;
+    for (let tickRpm = 0; tickRpm <= maxRpm + 1; tickRpm += tickStep) {
+      let angle = this.ang(tickRpm, maxRpm);
+      let tickIndex = Math.round(tickRpm / tickStep);
+      let isMajor = tickIndex % 10 == 0;
+      let isMid = tickIndex % 5 == 0;
+      let isLit = tickRpm <= needle;
+      let tickLen = isMajor ? 26 : isMid ? 16 : 9;
+      let cos = Math.cos(angle);
+      let sin = Math.sin(angle);
+      ctx.beginPath();
+      ctx.moveTo(960 + 350 * cos, 470 + 350 * sin);
+      ctx.lineTo(960 + cos * (350 + tickLen), 470 + sin * (350 + tickLen));
+      ctx.strokeStyle = tickRpm >= redline ? (isLit ? AMBER : HOT) : isLit ? INK : INK_GHOST;
+      ctx.lineWidth = isMajor ? 3 : isLit ? 2 : 1.2;
+      ctx.stroke();
+      if (isMajor) {
         this.mono(
-          String(t / 1e3),
-          960 + 396 * d,
-          470 + 396 * u,
-          t >= l ? HOT : c ? INK : INK_DIM,
+          String(tickRpm / 1e3),
+          960 + 396 * cos,
+          470 + 396 * sin,
+          tickRpm >= redline ? HOT : isLit ? INK : INK_DIM,
           "center",
           20,
           600,
         );
       }
     }
-    let o = this.ang(n, a);
-    i.lineCap = "butt";
-    i.beginPath();
-    i.arc(960, 470, 342, this.ang(0, a), this.ang(a, a));
-    i.strokeStyle = INK_FAINT;
-    i.lineWidth = 6;
-    i.stroke();
-    i.beginPath();
-    i.arc(960, 470, 342, this.ang(0, a), Math.min(o, this.ang(l, a)));
-    i.strokeStyle = INK;
-    i.stroke();
-    i.beginPath();
-    i.arc(960, 470, 342, this.ang(l, a), this.ang(a, a));
-    i.strokeStyle = "rgba(255,90,31,0.35)";
-    i.stroke();
-    if (n > l) {
-      i.beginPath();
-      i.arc(960, 470, 342, this.ang(l, a), o);
-      i.strokeStyle = HOT;
-      i.lineWidth = 10;
-      i.stroke();
+    let needleAngle = this.ang(needle, maxRpm);
+    ctx.lineCap = "butt";
+    ctx.beginPath();
+    ctx.arc(960, 470, 342, this.ang(0, maxRpm), this.ang(maxRpm, maxRpm));
+    ctx.strokeStyle = INK_FAINT;
+    ctx.lineWidth = 6;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(960, 470, 342, this.ang(0, maxRpm), Math.min(needleAngle, this.ang(redline, maxRpm)));
+    ctx.strokeStyle = INK;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(960, 470, 342, this.ang(redline, maxRpm), this.ang(maxRpm, maxRpm));
+    ctx.strokeStyle = "rgba(255,90,31,0.35)";
+    ctx.stroke();
+    if (needle > redline) {
+      ctx.beginPath();
+      ctx.arc(960, 470, 342, this.ang(redline, maxRpm), needleAngle);
+      ctx.strokeStyle = HOT;
+      ctx.lineWidth = 10;
+      ctx.stroke();
     }
-    let r = s.vtec ?? 0;
-    if (r > 0) {
-      let t = this.ang(r, a);
-      let e = this.ang(l, a);
-      i.beginPath();
-      i.arc(960, 470, 328, t, e);
-      i.strokeStyle = this.camS > 0.5 ? "rgba(255,178,26,0.5)" : INK_GHOST;
-      i.lineWidth = 2;
-      i.setLineDash([2, 5]);
-      i.stroke();
-      i.setLineDash([]);
-      if (this.camS > 0.01 && n > r) {
-        i.beginPath();
-        i.arc(960, 470, 342, t, Math.min(o, e));
-        i.strokeStyle = AMBER;
-        i.globalAlpha = this.camS;
-        i.lineWidth = 6 + 6 * this.camFlash;
-        i.setLineDash([7, 3]);
-        i.stroke();
-        i.setLineDash([]);
-        i.globalAlpha = 1;
+    let vtecRpm = cfg.vtec ?? 0;
+    if (vtecRpm > 0) {
+      let vtecAngle = this.ang(vtecRpm, maxRpm);
+      let redAngle = this.ang(redline, maxRpm);
+      ctx.beginPath();
+      ctx.arc(960, 470, 328, vtecAngle, redAngle);
+      ctx.strokeStyle = this.camS > 0.5 ? "rgba(255,178,26,0.5)" : INK_GHOST;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([2, 5]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (this.camS > 0.01 && needle > vtecRpm) {
+        ctx.beginPath();
+        ctx.arc(960, 470, 342, vtecAngle, Math.min(needleAngle, redAngle));
+        ctx.strokeStyle = AMBER;
+        ctx.globalAlpha = this.camS;
+        ctx.lineWidth = 6 + 6 * this.camFlash;
+        ctx.setLineDash([7, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
       }
-      let s = Math.cos(t);
-      let h = Math.sin(t);
-      i.beginPath();
-      i.moveTo(960 + 316 * s, 470 + 316 * h);
-      i.lineTo(960 + 380 * s, 470 + 380 * h);
-      i.strokeStyle = this.camS > 0.5 ? AMBER : INK_DIM;
-      i.lineWidth = 2.5;
-      i.stroke();
+      let cos = Math.cos(vtecAngle);
+      let sin = Math.sin(vtecAngle);
+      ctx.beginPath();
+      ctx.moveTo(960 + 316 * cos, 470 + 316 * sin);
+      ctx.lineTo(960 + 380 * cos, 470 + 380 * sin);
+      ctx.strokeStyle = this.camS > 0.5 ? AMBER : INK_DIM;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
       this.mono(
         "vtec",
-        960 + 296 * s,
-        470 + 296 * h,
+        960 + 296 * cos,
+        470 + 296 * sin,
         this.camS > 0.5 ? AMBER : INK_DIM,
         "center",
         12,
@@ -543,279 +569,294 @@ class Dash {
     }
     this.mono("\xd71000 rpm", 760, 760, INK_GHOST, "center", 12);
   }
-  needleDraw(t) {
-    let e = this.g;
-    let { cfg: i, state: s } = t;
-    let a = this.rmax(i);
-    let h = this.needle;
-    let l = this.ang(h, a);
-    let n = this.ang(this.needlePrev, a);
-    e.globalCompositeOperation = "lighter";
-    if (Math.abs(l - n) > 0.004) {
-      e.beginPath();
-      e.moveTo(960 + 320 * Math.cos(n), 470 + 320 * Math.sin(n));
-      e.arc(960, 470, 380, n, l, l < n);
-      e.arc(960, 470, 320, l, n, l >= n);
-      e.closePath();
-      e.fillStyle = "rgba(255,90,31,0.35)";
-      e.fill();
+  needleDraw(frame) {
+    let ctx = this.g;
+    let { cfg, state } = frame;
+    let maxRpm = this.rmax(cfg);
+    let needle = this.needle;
+    let angle = this.ang(needle, maxRpm);
+    let prevAngle = this.ang(this.needlePrev, maxRpm);
+    ctx.globalCompositeOperation = "lighter";
+    if (Math.abs(angle - prevAngle) > 0.004) {
+      ctx.beginPath();
+      ctx.moveTo(960 + 320 * Math.cos(prevAngle), 470 + 320 * Math.sin(prevAngle));
+      ctx.arc(960, 470, 380, prevAngle, angle, angle < prevAngle);
+      ctx.arc(960, 470, 320, angle, prevAngle, angle >= prevAngle);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(255,90,31,0.35)";
+      ctx.fill();
     }
-    this.needlePrev = h;
-    let o = Math.cos(l);
-    let r = Math.sin(l);
-    e.beginPath();
-    e.moveTo(960 + 310 * o, 470 + 310 * r);
-    e.lineTo(960 + 384 * o, 470 + 384 * r);
-    e.strokeStyle = HOT;
-    e.lineWidth = 5;
-    e.lineCap = "round";
-    e.stroke();
-    e.strokeStyle = FLASH;
-    e.lineWidth = 1.5;
-    e.stroke();
-    e.globalCompositeOperation = "source-over";
-    let c = this.ang(this.peak, a);
-    e.fillStyle = INK;
-    e.fillRect(960 + 380 * Math.cos(c) - 2, 470 + 380 * Math.sin(c) - 2, 4, 4);
-    this.revMatch(t, a, this.dtLast);
-    if (t.launch && t.ctl.launch > 0) {
-      let i = this.ang(t.ctl.launch, a);
-      e.beginPath();
-      e.moveTo(960 + 328 * Math.cos(i), 470 + 328 * Math.sin(i));
-      e.lineTo(960 + 378 * Math.cos(i), 470 + 378 * Math.sin(i));
-      e.strokeStyle = AMBER;
-      e.lineWidth = 2;
-      e.setLineDash([3, 3]);
-      e.stroke();
-      e.setLineDash([]);
+    this.needlePrev = needle;
+    let cos = Math.cos(angle);
+    let sin = Math.sin(angle);
+    ctx.beginPath();
+    ctx.moveTo(960 + 310 * cos, 470 + 310 * sin);
+    ctx.lineTo(960 + 384 * cos, 470 + 384 * sin);
+    ctx.strokeStyle = HOT;
+    ctx.lineWidth = 5;
+    ctx.lineCap = "round";
+    ctx.stroke();
+    ctx.strokeStyle = FLASH;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.globalCompositeOperation = "source-over";
+    let peakAngle = this.ang(this.peak, maxRpm);
+    ctx.fillStyle = INK;
+    ctx.fillRect(960 + 380 * Math.cos(peakAngle) - 2, 470 + 380 * Math.sin(peakAngle) - 2, 4, 4);
+    this.revMatch(frame, maxRpm, this.dtLast);
+    if (frame.launch && frame.ctl.launch > 0) {
+      let launchAngle = this.ang(frame.ctl.launch, maxRpm);
+      ctx.beginPath();
+      ctx.moveTo(960 + 328 * Math.cos(launchAngle), 470 + 328 * Math.sin(launchAngle));
+      ctx.lineTo(960 + 378 * Math.cos(launchAngle), 470 + 378 * Math.sin(launchAngle));
+      ctx.strokeStyle = AMBER;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([3, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
-    let p = 0.7 * i.redline;
-    let d = 0.95 * i.redline;
-    let u = this.needle >= d && s.gear > 0 && s.gear < i.gears.length;
-    let f = u && Math.floor(16 * this.t) % 2 == 0;
-    for (let t = 0; t < 15; t++) {
-      let i = 960 + (t - 7) * 17;
-      let s = this.needle >= p + ((d - p) * t) / 14;
-      e.fillStyle = u ? (f ? FLASH : INK_FAINT) : s ? (t >= 11 ? HOT : INK) : INK_FAINT;
-      e.fillRect(i - 6, 732, 12, 8);
+    let lightsFrom = 0.7 * cfg.redline;
+    let shiftRpm = 0.95 * cfg.redline;
+    let shiftNow = this.needle >= shiftRpm && state.gear > 0 && state.gear < cfg.gears.length;
+    let blinkOn = shiftNow && Math.floor(16 * this.t) % 2 == 0;
+    for (let led = 0; led < 15; led++) {
+      let ledX = 960 + (led - 7) * 17;
+      let ledLit = this.needle >= lightsFrom + ((shiftRpm - lightsFrom) * led) / 14;
+      ctx.fillStyle = shiftNow
+        ? blinkOn
+          ? FLASH
+          : INK_FAINT
+        : ledLit
+          ? led >= 11
+            ? HOT
+            : INK
+          : INK_FAINT;
+      ctx.fillRect(ledX - 6, 732, 12, 8);
     }
   }
-  revMatch(t, e, i) {
-    let { cfg: s, state: a } = t;
-    let h = this.g;
-    let l = s.gears;
-    let n = a.gear;
-    let o = Math.max(0, a.rpm - (60 * a.slip) / (2 * Math.PI));
-    let r = Math.min(1, i / 0.06);
-    let c = [
-      n >= 2 ? (o * l[n - 2]) / l[n - 1] : 0,
-      n >= 1 && n < l.length ? (o * l[n]) / l[n - 1] : 0,
+  revMatch(frame, maxRpm, dt) {
+    let { cfg, state } = frame;
+    let ctx = this.g;
+    let gears = cfg.gears;
+    let gear = state.gear;
+    let wheelRpm = Math.max(0, state.rpm - (60 * state.slip) / (2 * Math.PI));
+    let smoothing = Math.min(1, dt / 0.06);
+    let targets = [
+      gear >= 2 ? (wheelRpm * gears[gear - 2]) / gears[gear - 1] : 0,
+      gear >= 1 && gear < gears.length ? (wheelRpm * gears[gear]) / gears[gear - 1] : 0,
     ];
-    for (let t = 0; t < 2; t++) {
-      let i = c[t];
-      if (i < 0.6 * s.idleRpm || !a.running) {
-        this.match[t] = 0;
+    for (let i = 0; i < 2; i++) {
+      let target = targets[i];
+      if (target < 0.6 * cfg.idleRpm || !state.running) {
+        this.match[i] = 0;
         continue;
       }
-      this.match[t] = this.match[t] ? this.match[t] + (i - this.match[t]) * r : i;
-      let l = this.match[t] > s.redline;
-      let n = this.ang(Math.min(this.match[t], s.redline), e);
-      let o = 960 + 380 * Math.cos(n);
-      let p = 470 + 380 * Math.sin(n);
-      if (l) {
-        h.strokeStyle = "rgba(255,90,31,0.6)";
-        h.lineWidth = 1.2;
-        h.strokeRect(o - 2.5, p - 2.5, 5, 5);
+      this.match[i] = this.match[i] ? this.match[i] + (target - this.match[i]) * smoothing : target;
+      let overRev = this.match[i] > cfg.redline;
+      let angle = this.ang(Math.min(this.match[i], cfg.redline), maxRpm);
+      let markX = 960 + 380 * Math.cos(angle);
+      let markY = 470 + 380 * Math.sin(angle);
+      if (overRev) {
+        ctx.strokeStyle = "rgba(255,90,31,0.6)";
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(markX - 2.5, markY - 2.5, 5, 5);
       } else {
-        if (t === 0) {
-          h.fillStyle = INK_DIM;
-          h.fillRect(o - 2, p - 2, 4, 4);
+        if (i === 0) {
+          ctx.fillStyle = INK_DIM;
+          ctx.fillRect(markX - 2, markY - 2, 4, 4);
         } else {
-          h.strokeStyle = INK_DIM;
-          h.lineWidth = 1;
-          h.strokeRect(o - 2, p - 2, 4, 4);
+          ctx.strokeStyle = INK_DIM;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(markX - 2, markY - 2, 4, 4);
         }
       }
     }
   }
-  readouts(t, e) {
-    let s = this.g;
-    let { state: a } = t;
-    let h = (t) => (t === 0 ? "N" : String(t));
-    s.textAlign = "center";
-    s.textBaseline = "alphabetic";
-    s.font = "700 104px ".concat(monoFont.v);
-    s.fillStyle = a.cut ? HOT : INK;
-    s.fillText(String(Math.round(e)).padStart(5, " "), 960, 830);
+  readouts(frame, rpm) {
+    let ctx = this.g;
+    let { state } = frame;
+    let gearLabel = (gear) => (gear === 0 ? "N" : String(gear));
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.font = "700 104px ".concat(monoFont.v);
+    ctx.fillStyle = state.cut ? HOT : INK;
+    ctx.fillText(String(Math.round(rpm)).padStart(5, " "), 960, 830);
     this.mono("rpm", 1128, 820, INK_DIM, "left", 14);
-    if ((t.cfg.vtec ?? 0) > 0) {
+    if ((frame.cfg.vtec ?? 0) > 0) {
       this.camFlag(1128, 764);
     }
-    s.save();
-    s.beginPath();
-    s.rect(530, 670, 160, 190);
-    s.clip();
-    s.textBaseline = "alphabetic";
-    let l = 1 - Math.pow(1 - this.gearAnim, 3);
-    s.font = "700 150px ".concat(monoFont.v);
-    s.textAlign = "center";
-    if (l < 1) {
-      s.fillStyle = INK_GHOST;
-      s.fillText(h(this.gearFrom), 610, 836 - 170 * this.gearDir * l);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(530, 670, 160, 190);
+    ctx.clip();
+    ctx.textBaseline = "alphabetic";
+    let ease = 1 - Math.pow(1 - this.gearAnim, 3);
+    ctx.font = "700 150px ".concat(monoFont.v);
+    ctx.textAlign = "center";
+    if (ease < 1) {
+      ctx.fillStyle = INK_GHOST;
+      ctx.fillText(gearLabel(this.gearFrom), 610, 836 - 170 * this.gearDir * ease);
     }
-    s.fillStyle = a.gear === 0 ? INK_DIM : INK;
-    s.fillText(h(a.gear), 610, 836 + 170 * this.gearDir * (1 - l));
-    s.restore();
+    ctx.fillStyle = state.gear === 0 ? INK_DIM : INK;
+    ctx.fillText(gearLabel(state.gear), 610, 836 + 170 * this.gearDir * (1 - ease));
+    ctx.restore();
     this.mono("gear", 610, 870, INK_DIM, "center", 12);
-    s.textBaseline = "alphabetic";
-    s.font = "700 64px ".concat(monoFont.v);
-    s.textAlign = "center";
-    s.fillStyle = INK;
-    s.fillText(String(Math.round(3.6 * a.speed)), 1290, 820);
+    ctx.textBaseline = "alphabetic";
+    ctx.font = "700 64px ".concat(monoFont.v);
+    ctx.textAlign = "center";
+    ctx.fillStyle = INK;
+    ctx.fillText(String(Math.round(3.6 * state.speed)), 1290, 820);
     this.mono("km/h", 1290, 870, INK_DIM, "center", 12);
   }
-  camFlag(t, e) {
-    let i = this.g;
-    let s = this.camS > 0.5;
-    let a = this.camFlash;
-    let h = 1 + 0.25 * a * a;
-    i.save();
-    i.translate(t + 39, e + 15);
-    i.scale(h, h);
-    if (s) {
-      if (a > 0.02) {
-        i.globalCompositeOperation = "lighter";
-        i.globalAlpha = 0.8 * a;
-        i.drawImage(glowSprite(), -130, -130, 260, 260);
-        i.globalAlpha = 1;
-        i.globalCompositeOperation = "source-over";
+  camFlag(x, y) {
+    let ctx = this.g;
+    let active = this.camS > 0.5;
+    let flash = this.camFlash;
+    let pulse = 1 + 0.25 * flash * flash;
+    ctx.save();
+    ctx.translate(x + 39, y + 15);
+    ctx.scale(pulse, pulse);
+    if (active) {
+      if (flash > 0.02) {
+        ctx.globalCompositeOperation = "lighter";
+        ctx.globalAlpha = 0.8 * flash;
+        ctx.drawImage(glowSprite(), -130, -130, 260, 260);
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "source-over";
       }
-      i.fillStyle = a > 0.5 ? FLASH : AMBER;
-      i.fillRect(-39, -15, 78, 30);
+      ctx.fillStyle = flash > 0.5 ? FLASH : AMBER;
+      ctx.fillRect(-39, -15, 78, 30);
     } else {
-      i.strokeStyle = INK_GHOST;
-      i.lineWidth = 1.5;
-      i.strokeRect(-38.25, -14.25, 76.5, 28.5);
+      ctx.strokeStyle = INK_GHOST;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(-38.25, -14.25, 76.5, 28.5);
     }
-    i.restore();
+    ctx.restore();
     this.mono(
-      s ? "VTEC" : "vtec",
-      t + 39,
-      e + 15 + 1,
-      s ? "#0b0c0d" : INK_GHOST,
+      active ? "VTEC" : "vtec",
+      x + 39,
+      y + 15 + 1,
+      active ? "#0b0c0d" : INK_GHOST,
       "center",
-      s ? 18 + 4 * a * a : 15,
+      active ? 18 + 4 * flash * flash : 15,
       700,
     );
   }
-  tape(t, e, i, s) {
-    let a = this.g;
-    let { firing: h, cfg: l } = t;
-    let n = l.layout === "rotary" ? 1080 : 720;
-    let o = (t) =>
-      l.layout === "rotary"
-        ? `${Math.floor(t.cyl / 3) + 1}`.concat("abc"[t.cyl % 3])
-        : `${t.cyl + 1}`.concat(l.layout === "inline" ? "" : "LR"[t.bank]);
-    let r = h.slice().sort((t, e) => t.angle - e.angle);
-    let c = r.length;
-    let p = Math.min(24, 250 / c);
-    let d = new Int8Array(16).fill(-1);
-    r.forEach((t, e) => (d[t.cyl] = e));
+  tape(frame, now, crankDeg, sweepDeg) {
+    let ctx = this.g;
+    let { firing, cfg } = frame;
+    let cycleDeg = cfg.layout === "rotary" ? 1080 : 720;
+    let cylLabel = (event) =>
+      cfg.layout === "rotary"
+        ? `${Math.floor(event.cyl / 3) + 1}`.concat("abc"[event.cyl % 3])
+        : `${event.cyl + 1}`.concat(cfg.layout === "inline" ? "" : "LR"[event.bank]);
+    let ordered = firing.slice().sort((a, b) => a.angle - b.angle);
+    let rows = ordered.length;
+    let rowH = Math.min(24, 250 / rows);
+    let rowOfCyl = new Int8Array(16).fill(-1);
+    ordered.forEach((event, row) => (rowOfCyl[event.cyl] = row));
     this.head("firing", 48, 152, 360, `${500} ms →`);
-    for (let [t, i] of this.cutSpans) {
-      let s = 408 - ((e - t) / 1e3 / 0.5) * 320;
-      let h = i === 1 / 0 ? 408 : 408 - ((e - i) / 1e3 / 0.5) * 320;
-      if (!(h < 88)) {
-        a.fillStyle = "rgba(255,90,31,0.16)";
-        a.fillRect(Math.max(88, s), 178, h - Math.max(88, s), c * p + 8);
+    for (let [start, end] of this.cutSpans) {
+      let startX = 408 - ((now - start) / 1e3 / 0.5) * 320;
+      let endX = end === 1 / 0 ? 408 : 408 - ((now - end) / 1e3 / 0.5) * 320;
+      if (!(endX < 88)) {
+        ctx.fillStyle = "rgba(255,90,31,0.16)";
+        ctx.fillRect(Math.max(88, startX), 178, endX - Math.max(88, startX), rows * rowH + 8);
       }
     }
-    for (let [t, i] of this.camSpans) {
-      let s = Math.max(88, 408 - ((e - t) / 1e3 / 0.5) * 320);
-      let h = i === 1 / 0 ? 408 : 408 - ((e - i) / 1e3 / 0.5) * 320;
-      if (!(h < 88)) {
-        a.fillStyle = "rgba(255,178,26,0.07)";
-        a.fillRect(s, 178, h - s, c * p + 8);
-        a.fillStyle = AMBER;
-        a.fillRect(s, 174, h - s, 2);
-        if (s > 90) {
-          this.mono("vtec", s + 4, 167, AMBER, "left", 11, 600);
+    for (let [start, end] of this.camSpans) {
+      let startX = Math.max(88, 408 - ((now - start) / 1e3 / 0.5) * 320);
+      let endX = end === 1 / 0 ? 408 : 408 - ((now - end) / 1e3 / 0.5) * 320;
+      if (!(endX < 88)) {
+        ctx.fillStyle = "rgba(255,178,26,0.07)";
+        ctx.fillRect(startX, 178, endX - startX, rows * rowH + 8);
+        ctx.fillStyle = AMBER;
+        ctx.fillRect(startX, 174, endX - startX, 2);
+        if (startX > 90) {
+          this.mono("vtec", startX + 4, 167, AMBER, "left", 11, 600);
         }
       }
     }
-    this.camSpans = this.camSpans.filter((t) => t[1] === 1 / 0 || e - t[1] < 500);
-    this.cutSpans = this.cutSpans.filter((t) => t[1] === 1 / 0 || e - t[1] < 500);
-    for (let t = 0; t < c; t++) {
-      let e = 182 + t * p + p / 2;
-      this.mono(o(r[t]), 48, e, INK_DIM, "left", Math.min(12, 0.8 * p));
-      a.fillStyle = INK_FAINT;
-      a.fillRect(88, e, 320, 1);
+    this.camSpans = this.camSpans.filter((span) => span[1] === 1 / 0 || now - span[1] < 500);
+    this.cutSpans = this.cutSpans.filter((span) => span[1] === 1 / 0 || now - span[1] < 500);
+    for (let row = 0; row < rows; row++) {
+      let rowY = 182 + row * rowH + rowH / 2;
+      this.mono(cylLabel(ordered[row]), 48, rowY, INK_DIM, "left", Math.min(12, 0.8 * rowH));
+      ctx.fillStyle = INK_FAINT;
+      ctx.fillRect(88, rowY, 320, 1);
     }
-    let u = Math.min(this.evN, 4096);
-    a.globalCompositeOperation = "lighter";
+    let eventCount = Math.min(this.evN, 4096);
+    ctx.globalCompositeOperation = "lighter";
     if (this.tunnelS > 0.05) {
-      let t = TUNNEL_SLAPS.map((t, e) => [t, 0.45 * Math.pow(0.7, e)]);
-      for (let e = 2; e <= 6; e++) {
-        t.push([26.4 * e, 0.3 * Math.pow(0.72, e)]);
+      let echoes = TUNNEL_SLAPS.map((slapMs, slapIdx) => [slapMs, 0.45 * Math.pow(0.7, slapIdx)]);
+      for (let bounce = 2; bounce <= 6; bounce++) {
+        echoes.push([26.4 * bounce, 0.3 * Math.pow(0.72, bounce)]);
       }
-      for (let i = 0; i < u; i++) {
-        let s = (this.evN - 1 - i) & 4095;
-        let h = (e - this.evT[s]) / 1e3;
-        if (h > 0.7) {
+      for (let i = 0; i < eventCount; i++) {
+        let slot = (this.evN - 1 - i) & 4095;
+        let age = (now - this.evT[slot]) / 1e3;
+        if (age > 0.7) {
           break;
         }
-        let l = d[this.evC[s]];
-        if (l < 0) {
+        let row = rowOfCyl[this.evC[slot]];
+        if (row < 0) {
           continue;
         }
-        let n = 182 + l * p + 0.3 * p;
-        for (let [e, i] of t) {
-          let t = h - e / 1e3;
-          if (!(t < 0 || t > 0.5)) {
-            a.fillStyle = "rgba(255,140,40,".concat((i * this.tunnelS).toFixed(3), ")");
-            a.fillRect(408 - (t / 0.5) * 320 - 0.5, n, 1.5, 0.4 * p);
+        let rowY = 182 + row * rowH + 0.3 * rowH;
+        for (let [delayMs, gain] of echoes) {
+          let echoAge = age - delayMs / 1e3;
+          if (!(echoAge < 0 || echoAge > 0.5)) {
+            ctx.fillStyle = "rgba(255,140,40,".concat((gain * this.tunnelS).toFixed(3), ")");
+            ctx.fillRect(408 - (echoAge / 0.5) * 320 - 0.5, rowY, 1.5, 0.4 * rowH);
           }
         }
       }
     }
-    for (let t = 0; t < u; t++) {
-      let i = (this.evN - 1 - t) & 4095;
-      let s = (e - this.evT[i]) / 1e3;
-      if (s > 0.5) {
+    for (let i = 0; i < eventCount; i++) {
+      let slot = (this.evN - 1 - i) & 4095;
+      let age = (now - this.evT[slot]) / 1e3;
+      if (age > 0.5) {
         break;
       }
-      let h = d[this.evC[i]];
-      if (h < 0) {
+      let row = rowOfCyl[this.evC[slot]];
+      if (row < 0) {
         continue;
       }
-      let l = 408 - (s / 0.5) * 320;
-      let n = 182 + h * p + 0.12 * p;
-      if (this.evM[i]) {
-        a.fillStyle = INK_DIM;
-        a.fillRect(l - 1, n, 2.5, 0.14 * p);
-        a.fillRect(l - 1, n + 0.62 * p, 2.5, 0.14 * p);
+      let x = 408 - (age / 0.5) * 320;
+      let y = 182 + row * rowH + 0.12 * rowH;
+      if (this.evM[slot]) {
+        ctx.fillStyle = INK_DIM;
+        ctx.fillRect(x - 1, y, 2.5, 0.14 * rowH);
+        ctx.fillRect(x - 1, y + 0.62 * rowH, 2.5, 0.14 * rowH);
         continue;
       }
-      a.fillStyle = s < 0.05 ? AMBER : s < 0.15 ? HOT : DEEP_RED;
-      a.fillRect(l - 1, n, 2.5, 0.76 * p);
+      ctx.fillStyle = age < 0.05 ? AMBER : age < 0.15 ? HOT : DEEP_RED;
+      ctx.fillRect(x - 1, y, 2.5, 0.76 * rowH);
     }
-    a.globalCompositeOperation = "source-over";
-    let f = 182 + c * p + 14;
-    this.mono("pop", 48, f, INK_DIM, "left", 12);
-    a.fillStyle = INK_FAINT;
-    a.fillRect(88, f, 320, 1);
-    this.popT = this.popT.filter((t) => e - t < 500);
-    for (let t of this.popT) {
-      let i = 408 - ((e - t) / 1e3 / 0.5) * 320;
-      a.fillStyle = AMBER;
-      a.fillRect(i - 3, f - 6, 6, 12);
+    ctx.globalCompositeOperation = "source-over";
+    let popY = 182 + rows * rowH + 14;
+    this.mono("pop", 48, popY, INK_DIM, "left", 12);
+    ctx.fillStyle = INK_FAINT;
+    ctx.fillRect(88, popY, 320, 1);
+    this.popT = this.popT.filter((popTime) => now - popTime < 500);
+    for (let popTime of this.popT) {
+      let x = 408 - ((now - popTime) / 1e3 / 0.5) * 320;
+      ctx.fillStyle = AMBER;
+      ctx.fillRect(x - 3, popY - 6, 6, 12);
     }
-    let m = r.map((t, e) => (e + 1 < c ? r[e + 1].angle : r[0].angle + n) - t.angle);
-    let g = f + 30;
+    let gaps = ordered.map(
+      (event, idx) =>
+        (idx + 1 < rows ? ordered[idx + 1].angle : ordered[0].angle + cycleDeg) - event.angle,
+    );
+    let orderY = popY + 30;
     this.mono(
-      "order  ".concat(r.map((t) => (l.layout === "rotary" ? o(t) : t.cyl + 1)).join("-")),
+      "order  ".concat(
+        ordered
+          .map((event) => (cfg.layout === "rotary" ? cylLabel(event) : event.cyl + 1))
+          .join("-"),
+      ),
       48,
-      g,
+      orderY,
       INK,
       "left",
       13,
@@ -823,126 +864,138 @@ class Dash {
       360,
     );
     this.mono(
-      "gaps   ".concat(m.map((t) => t.toFixed(0)).join(" "), "\xb0"),
+      "gaps   ".concat(gaps.map((gap) => gap.toFixed(0)).join(" "), "\xb0"),
       48,
-      g + 20,
+      orderY + 20,
       INK,
       "left",
       13,
       500,
       360,
     );
-    let v = g + 70;
-    this.head("crank", 48, v - 24, 360, `${fmt(i, 1)}°`);
-    let b = (t) => 48 + (t / n) * 360;
-    for (let t = 0; t <= n; t += 30) {
-      a.fillStyle = t % 180 == 0 ? INK_DIM : INK_FAINT;
-      a.fillRect(b(t), v + 6, 1, t % 180 == 0 ? 12 : 6);
-      if (t % 180 == 0) {
-        this.mono(String(t), b(t), v + 30, INK_GHOST, "center", 11);
+    let crankY = orderY + 70;
+    this.head("crank", 48, crankY - 24, 360, `${fmt(crankDeg, 1)}°`);
+    let degX = (deg) => 48 + (deg / cycleDeg) * 360;
+    for (let deg = 0; deg <= cycleDeg; deg += 30) {
+      ctx.fillStyle = deg % 180 == 0 ? INK_DIM : INK_FAINT;
+      ctx.fillRect(degX(deg), crankY + 6, 1, deg % 180 == 0 ? 12 : 6);
+      if (deg % 180 == 0) {
+        this.mono(String(deg), degX(deg), crankY + 30, INK_GHOST, "center", 11);
       }
     }
-    for (let e of r) {
-      let i = t.flash[e.cyl] ?? 0;
-      a.fillStyle = i > 0.1 ? HOT : INK_DIM;
-      a.beginPath();
-      a.moveTo(b(e.angle), v + 6);
-      a.lineTo(b(e.angle) - 4, v - 2);
-      a.lineTo(b(e.angle) + 4, v - 2);
-      a.fill();
+    for (let event of ordered) {
+      let flash = frame.flash[event.cyl] ?? 0;
+      ctx.fillStyle = flash > 0.1 ? HOT : INK_DIM;
+      ctx.beginPath();
+      ctx.moveTo(degX(event.angle), crankY + 6);
+      ctx.lineTo(degX(event.angle) - 4, crankY - 2);
+      ctx.lineTo(degX(event.angle) + 4, crankY - 2);
+      ctx.fill();
     }
-    let y = Math.min(n, s);
-    if (y > 10) {
-      a.fillStyle = "rgba(230,227,218,0.18)";
-      let t = i - y;
-      if (t >= 0) {
-        a.fillRect(b(t), v + 2, b(i) - b(t), 3);
+    let sweep = Math.min(cycleDeg, sweepDeg);
+    if (sweep > 10) {
+      ctx.fillStyle = "rgba(230,227,218,0.18)";
+      let sweepStart = crankDeg - sweep;
+      if (sweepStart >= 0) {
+        ctx.fillRect(degX(sweepStart), crankY + 2, degX(crankDeg) - degX(sweepStart), 3);
       } else {
-        a.fillRect(b(0), v + 2, b(i) - b(0), 3);
-        a.fillRect(b(n + t), v + 2, b(n) - b(n + t), 3);
+        ctx.fillRect(degX(0), crankY + 2, degX(crankDeg) - degX(0), 3);
+        ctx.fillRect(
+          degX(cycleDeg + sweepStart),
+          crankY + 2,
+          degX(cycleDeg) - degX(cycleDeg + sweepStart),
+          3,
+        );
       }
     }
-    a.fillStyle = INK;
-    a.fillRect(b(i) - 1, v - 4, 2, 14);
-    this.leftY = Math.max(560, v + 80);
+    ctx.fillStyle = INK;
+    ctx.fillRect(degX(crankDeg) - 1, crankY - 4, 2, 14);
+    this.leftY = Math.max(560, crankY + 80);
   }
-  live(t, e) {
-    let { state: i, ctl: s, foot: a } = t;
-    let h = this.leftY;
-    this.head("state", 48, h - 24, 360, "worklet → main");
-    let l = [
-      ["throttle", `${fmt(s.throttle, 2)}  foot `.concat(fmt(a, 2)), s.throttle > 0.95],
-      ["brake", fmt(s.brake, 2), s.brake > 0.05],
-      ["clutch", fmt(i.clutch, 3), i.clutch < 0.97 && i.clutch > 0.03],
-      ["load", fmt(i.load, 3)],
+  live(frame, sweepDeg) {
+    let { state, ctl, foot } = frame;
+    let top = this.leftY;
+    this.head("state", 48, top - 24, 360, "worklet → main");
+    let rows = [
+      ["throttle", `${fmt(ctl.throttle, 2)}  foot `.concat(fmt(foot, 2)), ctl.throttle > 0.95],
+      ["brake", fmt(ctl.brake, 2), ctl.brake > 0.05],
+      ["clutch", fmt(state.clutch, 3), state.clutch < 0.97 && state.clutch > 0.03],
+      ["load", fmt(state.load, 3)],
       [
         "slip",
-        `${signed((60 * i.slip) / (2 * Math.PI))} rpm`,
-        Math.abs(i.slip) > 5 && i.clutch > 0.02,
+        `${signed((60 * state.slip) / (2 * Math.PI))} rpm`,
+        Math.abs(state.slip) > 5 && state.clutch > 0.02,
       ],
-      ["shaft", `${signed(i.shaftT)} Nm`],
-      ["twist", `${signed(i.twist, 4)} rad`],
-      ["boost", `${signed(i.boost, 2)} bar  spool `.concat(fmt(100 * i.turbo), "%"), i.bov > 0.05],
-      ["dθ/frame", `${fmt(e)}°`],
-      ["running", i.running ? "1" : "0"],
-      ["ign cut", i.cut ? "LIMITER" : i.tc ? "TC" : "0", i.cut || i.tc],
-      ["wheelspin", i.wheelspin ? "1" : "0", i.wheelspin],
-      ["valve", i.valveOpen ? "open" : "shut"],
-      ["cam", i.hiCam ? "HIGH" : "low", i.hiCam],
+      ["shaft", `${signed(state.shaftT)} Nm`],
+      ["twist", `${signed(state.twist, 4)} rad`],
+      [
+        "boost",
+        `${signed(state.boost, 2)} bar  spool `.concat(fmt(100 * state.turbo), "%"),
+        state.bov > 0.05,
+      ],
+      ["dθ/frame", `${fmt(sweepDeg)}°`],
+      ["running", state.running ? "1" : "0"],
+      ["ign cut", state.cut ? "LIMITER" : state.tc ? "TC" : "0", state.cut || state.tc],
+      ["wheelspin", state.wheelspin ? "1" : "0", state.wheelspin],
+      ["valve", state.valveOpen ? "open" : "shut"],
+      ["cam", state.hiCam ? "HIGH" : "low", state.hiCam],
       ["pops", String(this.popN)],
     ];
-    if (t.state.ers > 0.01) {
-      l.push(["mgu-k", fmt(i.ers, 2), true]);
+    if (frame.state.ers > 0.01) {
+      rows.push(["mgu-k", fmt(state.ers, 2), true]);
     }
-    l.forEach((t, e) => {
-      let [i, s, a] = t;
-      let l = h + 18 * e;
-      this.mono(i, 48, l, INK_DIM, "left", 12);
-      this.mono(s, 158, l, a ? HOT : INK, "left", 13, 500);
+    rows.forEach((row, idx) => {
+      let [label, value, hot] = row;
+      let y = top + 18 * idx;
+      this.mono(label, 48, y, INK_DIM, "left", 12);
+      this.mono(value, 158, y, hot ? HOT : INK, "left", 13, 500);
     });
   }
-  spectrum(t) {
-    let e = this.g;
-    let { state: i, cfg: s } = t;
+  spectrum(frame) {
+    let ctx = this.g;
+    let { state, cfg } = frame;
     this.head("fft", 1512, 152, 360, "0 – 2 kHz  log");
-    let a = t.spectrum;
-    let h = a ? Math.min(a.length, Math.floor(2e3 / t.spectrumHz)) : 0;
-    let l = (t) => 1512 + (Math.log(Math.max(20, t) / 20) / Math.log(100)) * 360;
-    if (a) {
-      let i = Math.floor(120) + 1;
-      if (!(this.specHold && this.specHold.length === i)) {
-        this.specHold = new Float32Array(i);
+    let bins = frame.spectrum;
+    let binCount = bins ? Math.min(bins.length, Math.floor(2e3 / frame.spectrumHz)) : 0;
+    let freqX = (hz) => 1512 + (Math.log(Math.max(20, hz) / 20) / Math.log(100)) * 360;
+    if (bins) {
+      let holdLen = Math.floor(120) + 1;
+      if (!(this.specHold && this.specHold.length === holdLen)) {
+        this.specHold = new Float32Array(holdLen);
       }
-      let s = this.specHold;
-      let l = (60 / 3.9) * (255 / 70) * this.dtLast;
-      e.beginPath();
-      e.moveTo(1512, 322);
-      for (let i = 0, r = 0; i <= 360; i += 3, r++) {
-        let c = Math.min(h - 1, Math.round((20 * Math.pow(100, i / 360)) / t.spectrumHz));
-        let p = Math.max(a[c] ?? 0, a[c + 1] ?? 0);
-        s[r] = this.tunnelS > 0.05 ? Math.max(p, s[r] - l) : p;
-        e.lineTo(1512 + i, 322 - (p / 255) * 150);
+      let hold = this.specHold;
+      let decay = (60 / 3.9) * (255 / 70) * this.dtLast;
+      ctx.beginPath();
+      ctx.moveTo(1512, 322);
+      for (let px = 0, col = 0; px <= 360; px += 3, col++) {
+        let bin = Math.min(
+          binCount - 1,
+          Math.round((20 * Math.pow(100, px / 360)) / frame.spectrumHz),
+        );
+        let level = Math.max(bins[bin] ?? 0, bins[bin + 1] ?? 0);
+        hold[col] = this.tunnelS > 0.05 ? Math.max(level, hold[col] - decay) : level;
+        ctx.lineTo(1512 + px, 322 - (level / 255) * 150);
       }
-      e.lineTo(1872, 322);
-      e.closePath();
-      e.fillStyle = "rgba(230,227,218,0.08)";
-      e.fill();
-      e.strokeStyle = INK;
-      e.lineWidth = 1.3;
-      e.stroke();
+      ctx.lineTo(1872, 322);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(230,227,218,0.08)";
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
       if (this.tunnelS > 0.05) {
-        e.beginPath();
-        for (let t = 0, i = 0; t <= 360; t += 3, i++) {
-          let a = 322 - (s[i] / 255) * 150;
-          if (i === 0) {
-            e.moveTo(1512 + t, a);
+        ctx.beginPath();
+        for (let px = 0, col = 0; px <= 360; px += 3, col++) {
+          let y = 322 - (hold[col] / 255) * 150;
+          if (col === 0) {
+            ctx.moveTo(1512 + px, y);
           } else {
-            e.lineTo(1512 + t, a);
+            ctx.lineTo(1512 + px, y);
           }
         }
-        e.strokeStyle = "rgba(255,140,40,".concat((0.9 * this.tunnelS).toFixed(3), ")");
-        e.lineWidth = 1.5;
-        e.stroke();
+        ctx.strokeStyle = "rgba(255,140,40,".concat((0.9 * this.tunnelS).toFixed(3), ")");
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
         this.mono(
           "tail",
           1518,
@@ -954,360 +1007,395 @@ class Dash {
         );
       }
     }
-    for (let t of [50, 100, 200, 500, 1e3, 2e3]) {
-      e.fillStyle = INK_FAINT;
-      e.fillRect(l(t), 172, 1, 150);
-      this.mono(t >= 1e3 ? `${t / 1e3}k` : String(t), l(t), 334, INK_GHOST, "center", 11);
+    for (let hz of [50, 100, 200, 500, 1e3, 2e3]) {
+      ctx.fillStyle = INK_FAINT;
+      ctx.fillRect(freqX(hz), 172, 1, 150);
+      this.mono(hz >= 1e3 ? `${hz / 1e3}k` : String(hz), freqX(hz), 334, INK_GHOST, "center", 11);
     }
-    let r = (i.rpm / 60) * (s.cylinders / 2);
-    if (r > 5) {
-      for (let t = 1; t <= 3; t++) {
-        let i = l(r * t);
-        if (i > 1872) {
+    let fireHz = (state.rpm / 60) * (cfg.cylinders / 2);
+    if (fireHz > 5) {
+      for (let harmonic = 1; harmonic <= 3; harmonic++) {
+        let x = freqX(fireHz * harmonic);
+        if (x > 1872) {
           break;
         }
-        e.fillStyle = t === 1 ? HOT : "rgba(255,90,31,0.4)";
-        e.fillRect(i - 0.5, 172, t === 1 ? 2 : 1, 150);
+        ctx.fillStyle = harmonic === 1 ? HOT : "rgba(255,90,31,0.4)";
+        ctx.fillRect(x - 0.5, 172, harmonic === 1 ? 2 : 1, 150);
       }
-      this.mono("f₀ ".concat(fmt(r), " Hz"), 1872, 184, HOT, "right", 12, 600);
+      this.mono("f₀ ".concat(fmt(fireHz), " Hz"), 1872, 184, HOT, "right", 12, 600);
     }
   }
-  gearChart(t) {
-    let i = this.g;
-    let { cfg: s, state: a } = t;
-    let h = (60 * s.finalDrive) / (2 * Math.PI * s.wheelRadius);
-    let l = s.gears[s.gears.length - 1] ?? 1;
-    let o = Math.max(10, (s.redline / (l * h)) * 1.05);
+  gearChart(frame) {
+    let ctx = this.g;
+    let { cfg, state } = frame;
+    let rpmPerSpeed = (60 * cfg.finalDrive) / (2 * Math.PI * cfg.wheelRadius);
+    let topRatio = cfg.gears[cfg.gears.length - 1] ?? 1;
+    let maxSpeed = Math.max(10, (cfg.redline / (topRatio * rpmPerSpeed)) * 1.05);
     this.head(
       "rpm \xd7 speed",
       1512,
       376,
       360,
-      `${gearbox(s).label}, `.concat(s.gears.length, " gears"),
+      `${gearbox(cfg).label}, `.concat(cfg.gears.length, " gears"),
     );
-    let r = (t) => 1512 + (t / o) * 360;
-    let c = (t) => 600 - (t / (1.1 * s.redline)) * 200;
-    i.fillStyle = "rgba(255,90,31,0.25)";
-    i.fillRect(1512, c(s.redline), 360, 1);
-    i.strokeStyle = INK_GHOST;
-    i.lineWidth = 1;
-    i.strokeRect(1512.5, 400.5, 360, 200);
-    s.gears.forEach((t, e) => {
-      let l = a.gear === e + 1;
-      let n = s.redline / (t * h);
-      i.beginPath();
-      i.moveTo(r(0), c(0));
-      i.lineTo(r(Math.min(o, n)), c(Math.min(o, n) * t * h));
-      i.strokeStyle = l ? INK : INK_GHOST;
-      i.lineWidth = l ? 2 : 1;
-      i.stroke();
-      if (n < o) {
-        this.mono(String(e + 1), r(n) + 2, c(s.redline) - 10, l ? INK : INK_GHOST, "center", 11);
+    let speedX = (speed) => 1512 + (speed / maxSpeed) * 360;
+    let rpmY = (rpm) => 600 - (rpm / (1.1 * cfg.redline)) * 200;
+    ctx.fillStyle = "rgba(255,90,31,0.25)";
+    ctx.fillRect(1512, rpmY(cfg.redline), 360, 1);
+    ctx.strokeStyle = INK_GHOST;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(1512.5, 400.5, 360, 200);
+    cfg.gears.forEach((ratio, idx) => {
+      let isCurrent = state.gear === idx + 1;
+      let gearTopSpeed = cfg.redline / (ratio * rpmPerSpeed);
+      ctx.beginPath();
+      ctx.moveTo(speedX(0), rpmY(0));
+      ctx.lineTo(
+        speedX(Math.min(maxSpeed, gearTopSpeed)),
+        rpmY(Math.min(maxSpeed, gearTopSpeed) * ratio * rpmPerSpeed),
+      );
+      ctx.strokeStyle = isCurrent ? INK : INK_GHOST;
+      ctx.lineWidth = isCurrent ? 2 : 1;
+      ctx.stroke();
+      if (gearTopSpeed < maxSpeed) {
+        this.mono(
+          String(idx + 1),
+          speedX(gearTopSpeed) + 2,
+          rpmY(cfg.redline) - 10,
+          isCurrent ? INK : INK_GHOST,
+          "center",
+          11,
+        );
       }
     });
-    let p = [r(Math.min(o, a.speed)), c(Math.max(0, a.rpm))];
-    this.trail.push(p);
+    let dot = [speedX(Math.min(maxSpeed, state.speed)), rpmY(Math.max(0, state.rpm))];
+    this.trail.push(dot);
     if (this.trail.length > 90) {
       this.trail.shift();
     }
-    i.globalCompositeOperation = "lighter";
-    for (let t = 1; t < this.trail.length; t++) {
-      i.fillStyle = "rgba(255,90,31,".concat((t / this.trail.length) * 0.6, ")");
-      i.fillRect(this.trail[t][0] - 1, this.trail[t][1] - 1, 2, 2);
+    ctx.globalCompositeOperation = "lighter";
+    for (let i = 1; i < this.trail.length; i++) {
+      ctx.fillStyle = "rgba(255,90,31,".concat((i / this.trail.length) * 0.6, ")");
+      ctx.fillRect(this.trail[i][0] - 1, this.trail[i][1] - 1, 2, 2);
     }
-    i.globalCompositeOperation = "source-over";
-    i.fillStyle = HOT;
-    i.beginPath();
-    i.arc(p[0], p[1], 5, 0, 2 * Math.PI);
-    i.fill();
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = HOT;
+    ctx.beginPath();
+    ctx.arc(dot[0], dot[1], 5, 0, 2 * Math.PI);
+    ctx.fill();
     this.mono("km/h →", 1872, 614, INK_GHOST, "right", 11);
-    this.mono(String(Math.round(3.6 * o)), 1814, 614, INK_GHOST, "right", 11);
+    this.mono(String(Math.round(3.6 * maxSpeed)), 1814, 614, INK_GHOST, "right", 11);
     this.head("pedals", 1512, 636, 360);
     [
-      ["thr", Math.max(t.foot, t.ctl.throttle), HOT],
-      ["brk", t.ctl.brake, INK],
-      ["clu", 1 - a.clutch, INK],
-    ].forEach((t, e) => {
-      let [s, a] = t;
-      let h = 660 + 22 * e;
-      this.mono(s, 1512, h, INK_DIM, "left", 12);
-      i.fillStyle = INK_FAINT;
-      i.fillRect(1552, h - 6, 270, 12);
-      i.fillStyle = e === 0 ? HOT : INK;
-      i.fillRect(1552, h - 6, 270 * clamp01(a), 12);
-      this.mono(fmt(100 * clamp01(a)), 1872, h, INK, "right", 12);
+      ["thr", Math.max(frame.foot, frame.ctl.throttle), HOT],
+      ["brk", frame.ctl.brake, INK],
+      ["clu", 1 - state.clutch, INK],
+    ].forEach((row, idx) => {
+      let [label, value] = row;
+      let y = 660 + 22 * idx;
+      this.mono(label, 1512, y, INK_DIM, "left", 12);
+      ctx.fillStyle = INK_FAINT;
+      ctx.fillRect(1552, y - 6, 270, 12);
+      ctx.fillStyle = idx === 0 ? HOT : INK;
+      ctx.fillRect(1552, y - 6, 270 * clamp01(value), 12);
+      this.mono(fmt(100 * clamp01(value)), 1872, y, INK, "right", 12);
     });
     this.head("model", 1512, 748, 360);
     [
       [
-        s.layout === "rotary" ? "rotors" : "cyl",
-        s.layout === "rotary"
-          ? `${s.cylinders} wankel, 3 faces each`
-          : `${s.cylinders} `
+        cfg.layout === "rotary" ? "rotors" : "cyl",
+        cfg.layout === "rotary"
+          ? `${cfg.cylinders} wankel, 3 faces each`
+          : `${cfg.cylinders} `
               .concat(
-                s.layout === "inline"
+                cfg.layout === "inline"
                   ? "inline"
-                  : s.layout === "flat"
+                  : cfg.layout === "flat"
                     ? "flat"
-                    : "V".concat(s.bankAngle, "\xb0"),
+                    : "V".concat(cfg.bankAngle, "\xb0"),
                 " ",
               )
-              .concat(s.crank),
+              .concat(cfg.crank),
       ],
-      ["redline", `${s.redline}  idle `.concat(s.idleRpm)],
-      ["torque", `${s.peakTorque} Nm  I `.concat(s.inertia, " kg\xb7m\xb2")],
+      ["redline", `${cfg.redline}  idle `.concat(cfg.idleRpm)],
+      ["torque", `${cfg.peakTorque} Nm  I `.concat(cfg.inertia, " kg\xb7m\xb2")],
       [
         "pipes",
         "hdr "
-          .concat(s.headerLength, " col ")
-          .concat(s.collectorLength, " tail ")
-          .concat(s.tailLength, " m"),
+          .concat(cfg.headerLength, " col ")
+          .concat(cfg.collectorLength, " tail ")
+          .concat(cfg.tailLength, " m"),
       ],
-      ["mass", `${s.mass} kg  fd `.concat(s.finalDrive)],
-    ].forEach((t, e) => {
-      let [i, s] = t;
-      this.mono(i, 1512, 772 + 18 * e, INK_DIM, "left", 12);
-      this.mono(s, 1592, 772 + 18 * e, INK, "left", 12, 500, 280);
+      ["mass", `${cfg.mass} kg  fd `.concat(cfg.finalDrive)],
+    ].forEach((row, idx) => {
+      let [label, value] = row;
+      this.mono(label, 1512, 772 + 18 * idx, INK_DIM, "left", 12);
+      this.mono(value, 1592, 772 + 18 * idx, INK, "left", 12, 500, 280);
     });
   }
-  scope(t) {
-    let s = this.g;
-    let a = t.wave;
-    s.fillStyle = INK_FAINT;
-    s.fillRect(48, 962, 1824, 1);
+  scope(frame) {
+    let ctx = this.g;
+    let wave = frame.wave;
+    ctx.fillStyle = INK_FAINT;
+    ctx.fillRect(48, 962, 1824, 1);
     this.mono("out", 48, 910, INK_DIM, "left", 12);
     this.mono(
-      `${fmt((1536 / t.sampleRate) * 1e3, 1)} ms  ×`.concat(fmt(this.scopeGain, 1), "  triggered"),
+      `${fmt((1536 / frame.sampleRate) * 1e3, 1)} ms  ×`.concat(
+        fmt(this.scopeGain, 1),
+        "  triggered",
+      ),
       1872,
       910,
       INK_GHOST,
       "right",
       12,
     );
-    if (!a) {
+    if (!wave) {
       return;
     }
-    let h = 0;
-    for (let t = 1; t < a.length - 1536; t++) {
-      if (a[t - 1] < 0 && a[t] >= 0) {
-        h = t;
+    let trigger = 0;
+    for (let i = 1; i < wave.length - 1536; i++) {
+      if (wave[i - 1] < 0 && wave[i] >= 0) {
+        trigger = i;
         break;
       }
     }
-    let l = 0;
-    for (let t = 0; t < 1536; t++) {
-      l = Math.max(l, Math.abs(a[h + t] ?? 0));
+    let peak = 0;
+    for (let i = 0; i < 1536; i++) {
+      peak = Math.max(peak, Math.abs(wave[trigger + i] ?? 0));
     }
-    let n = 0.9 / Math.max(0.05, l);
-    this.scopeGain += (n - this.scopeGain) * (n < this.scopeGain ? 0.5 : 0.05);
-    let o = new Float32Array(768);
-    for (let t = 0; t < 1536; t += 2) {
-      o[t / 2] = 962 - 46 * Math.max(-1, Math.min(1, (a[h + t] ?? 0) * this.scopeGain));
+    let targetGain = 0.9 / Math.max(0.05, peak);
+    this.scopeGain += (targetGain - this.scopeGain) * (targetGain < this.scopeGain ? 0.5 : 0.05);
+    let points = new Float32Array(768);
+    for (let i = 0; i < 1536; i += 2) {
+      points[i / 2] =
+        962 - 46 * Math.max(-1, Math.min(1, (wave[trigger + i] ?? 0) * this.scopeGain));
     }
     if (this.tunnelS > 0.05) {
-      this.scopeHist.unshift(o);
+      this.scopeHist.unshift(points);
       if (this.scopeHist.length > 14) {
         this.scopeHist.pop();
       }
-      for (let t = this.scopeHist.length - 1; t >= 1; t--) {
-        let e = this.scopeHist[t];
-        s.beginPath();
-        for (let t = 0; t < e.length; t++) {
-          let i = 48 + ((2 * t) / 1536) * 1824;
-          if (t === 0) {
-            s.moveTo(i, e[t]);
+      for (let age = this.scopeHist.length - 1; age >= 1; age--) {
+        let past = this.scopeHist[age];
+        ctx.beginPath();
+        for (let i = 0; i < past.length; i++) {
+          let x = 48 + ((2 * i) / 1536) * 1824;
+          if (i === 0) {
+            ctx.moveTo(x, past[i]);
           } else {
-            s.lineTo(i, e[t]);
+            ctx.lineTo(x, past[i]);
           }
         }
-        s.strokeStyle = "rgba(255,140,40,".concat(
-          (0.35 * (1 - t / 14) * this.tunnelS).toFixed(3),
+        ctx.strokeStyle = "rgba(255,140,40,".concat(
+          (0.35 * (1 - age / 14) * this.tunnelS).toFixed(3),
           ")",
         );
-        s.lineWidth = 1.2;
-        s.stroke();
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
       }
     } else {
       this.scopeHist.length = 0;
     }
-    s.beginPath();
-    for (let t = 0; t < o.length; t++) {
-      let e = 48 + ((2 * t) / 1536) * 1824;
-      if (t === 0) {
-        s.moveTo(e, o[t]);
+    ctx.beginPath();
+    for (let i = 0; i < points.length; i++) {
+      let x = 48 + ((2 * i) / 1536) * 1824;
+      if (i === 0) {
+        ctx.moveTo(x, points[i]);
       } else {
-        s.lineTo(e, o[t]);
+        ctx.lineTo(x, points[i]);
       }
     }
-    s.strokeStyle = l > 0.97 ? HOT : INK;
-    s.lineWidth = 1.4;
-    s.stroke();
+    ctx.strokeStyle = peak > 0.97 ? HOT : INK;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
   }
-  corner(t) {
-    let e = this.frameT.length;
-    let i = this.msgT.length;
-    let s = [
-      `${e} fps  `.concat(i, " msg/s"),
-      `${(t.sampleRate / 1e3).toFixed(1)} kHz  `.concat(t.firing.length, " cyl"),
+  corner(frame) {
+    let fps = this.frameT.length;
+    let msgRate = this.msgT.length;
+    let lines = [
+      `${fps} fps  `.concat(msgRate, " msg/s"),
+      `${(frame.sampleRate / 1e3).toFixed(1)} kHz  `.concat(frame.firing.length, " cyl"),
     ];
-    this.mono(s.join("   "), 1872, 92, INK_GHOST, "right", 11);
+    this.mono(lines.join("   "), 1872, 92, INK_GHOST, "right", 11);
   }
-  drawScene(t, e, i) {
-    let s = this.g;
-    let { state: a } = t;
-    let h = a.scene === "oval";
-    let l = this.sceneP;
-    l.setAngles(8, 52);
-    l.setRock(0);
-    l.scale = h ? 1.75 : 3;
-    l.ox = 960;
-    l.oy = 470;
-    let n = h ? -50 : 10;
-    l.ox -= l.px(0, n, 0) - 960;
-    l.oy -= l.py(0, n, 0) - 470;
-    let o = function (t, e, i = 0) {
-      return [l.px(t, e, i), l.py(t, e, i)];
+  drawScene(frame, dt, now) {
+    let ctx = this.g;
+    let { state } = frame;
+    let isOval = state.scene === "oval";
+    let proj = this.sceneP;
+    proj.setAngles(8, 52);
+    proj.setRock(0);
+    proj.scale = isOval ? 1.75 : 3;
+    proj.ox = 960;
+    proj.oy = 470;
+    let focusY = isOval ? -50 : 10;
+    proj.ox -= proj.px(0, focusY, 0) - 960;
+    proj.oy -= proj.py(0, focusY, 0) - 470;
+    let toScreen = function (x, y, z = 0) {
+      return [proj.px(x, y, z), proj.py(x, y, z)];
     };
-    s.save();
-    s.beginPath();
-    s.arc(960, 470, 336, 0, 2 * Math.PI);
-    s.clip();
-    s.lineCap = "butt";
-    s.lineJoin = "round";
-    s.beginPath();
-    if (h) {
-      for (let t = 0; t <= TRACK_LENGTH + 1; t += 6) {
-        let e = trackPoint(t);
-        let [i, a] = o(e.x, e.y);
-        if (t === 0) {
-          s.moveTo(i, a);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(960, 470, 336, 0, 2 * Math.PI);
+    ctx.clip();
+    ctx.lineCap = "butt";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    if (isOval) {
+      for (let dist = 0; dist <= TRACK_LENGTH + 1; dist += 6) {
+        let point = trackPoint(dist);
+        let [sx, sy] = toScreen(point.x, point.y);
+        if (dist === 0) {
+          ctx.moveTo(sx, sy);
         } else {
-          s.lineTo(i, a);
+          ctx.lineTo(sx, sy);
         }
       }
-      s.closePath();
+      ctx.closePath();
     } else {
-      let [t, e] = o(-400, 0);
-      let [i, a] = o(400, 0);
-      s.moveTo(t, e);
-      s.lineTo(i, a);
+      let [startX, startY] = toScreen(-400, 0);
+      let [endX, endY] = toScreen(400, 0);
+      ctx.moveTo(startX, startY);
+      ctx.lineTo(endX, endY);
     }
-    s.strokeStyle = INK_GHOST;
-    s.lineWidth = 12 * l.scale + 2;
-    s.stroke();
-    s.strokeStyle = FACE_MID;
-    s.lineWidth = 12 * l.scale;
-    s.stroke();
-    s.setLineDash([8, 10]);
-    s.strokeStyle = INK_DIM;
-    s.lineWidth = 1;
-    s.stroke();
-    s.setLineDash([]);
-    if (this.tunnelS > 0.02 && !h) {
-      s.strokeStyle = "rgba(255,150,60,".concat((0.8 * this.tunnelS).toFixed(3), ")");
-      s.lineWidth = 1.5;
-      for (let t of [-7.5, 7.5]) {
-        let [e, i] = o(-400, t);
-        let [a, h] = o(400, t);
-        s.beginPath();
-        s.moveTo(e, i);
-        s.lineTo(a, h);
-        s.stroke();
-        for (let e = -400 + (this.tunnelOff % 6); e < 400; e += 6) {
-          let [i, a] = o(e, t);
-          let [h, l] = o(e, t, 7);
-          s.beginPath();
-          s.moveTo(i, a);
-          s.lineTo(h, l);
-          s.stroke();
+    ctx.strokeStyle = INK_GHOST;
+    ctx.lineWidth = 12 * proj.scale + 2;
+    ctx.stroke();
+    ctx.strokeStyle = FACE_MID;
+    ctx.lineWidth = 12 * proj.scale;
+    ctx.stroke();
+    ctx.setLineDash([8, 10]);
+    ctx.strokeStyle = INK_DIM;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (this.tunnelS > 0.02 && !isOval) {
+      ctx.strokeStyle = "rgba(255,150,60,".concat((0.8 * this.tunnelS).toFixed(3), ")");
+      ctx.lineWidth = 1.5;
+      for (let wallY of [-7.5, 7.5]) {
+        let [startX, startY] = toScreen(-400, wallY);
+        let [endX, endY] = toScreen(400, wallY);
+        ctx.beginPath();
+        ctx.moveTo(startX, startY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+        for (let postX = -400 + (this.tunnelOff % 6); postX < 400; postX += 6) {
+          let [baseX, baseY] = toScreen(postX, wallY);
+          let [topX, topY] = toScreen(postX, wallY, 7);
+          ctx.beginPath();
+          ctx.moveTo(baseX, baseY);
+          ctx.lineTo(topX, topY);
+          ctx.stroke();
         }
       }
     }
-    for (let t = -150; t <= 150; t += 50) {
-      let [e, i] = o(t, 10);
-      s.fillStyle = INK_DIM;
-      s.fillRect(e - 0.5, i - 4, 1, 8);
-      this.mono(`${t > 0 ? "+" : ""}`.concat(t), e, i + 14, INK_GHOST, "center", 11);
+    for (let dist = -150; dist <= 150; dist += 50) {
+      let [markX, markY] = toScreen(dist, 10);
+      ctx.fillStyle = INK_DIM;
+      ctx.fillRect(markX - 0.5, markY - 4, 1, 8);
+      this.mono(`${dist > 0 ? "+" : ""}`.concat(dist), markX, markY + 14, INK_GHOST, "center", 11);
     }
-    this.ringClock += e;
-    if (this.ringClock > 0.035 && a.speed > 0.5) {
+    this.ringClock += dt;
+    if (this.ringClock > 0.035 && state.speed > 0.5) {
       this.ringClock = 0;
-      this.rings.push({ x: a.carX, y: a.carY, t: i });
+      this.rings.push({ x: state.carX, y: state.carY, t: now });
     }
-    this.rings = this.rings.filter((t) => i - t.t < 900);
-    for (let t of this.rings) {
-      let e = (i - t.t) / 1e3;
-      let a = 343 * e * l.scale;
-      let [h, n] = o(t.x, t.y);
-      s.beginPath();
-      s.ellipse(h, n, a, a * l.sp, 0, 0, 2 * Math.PI);
-      s.strokeStyle = "rgba(255,90,31,".concat(0.5 * (1 - e / 0.9), ")");
-      s.lineWidth = 1.2;
-      s.stroke();
+    this.rings = this.rings.filter((ring) => now - ring.t < 900);
+    for (let ring of this.rings) {
+      let age = (now - ring.t) / 1e3;
+      let radius = 343 * age * proj.scale;
+      let [ringX, ringY] = toScreen(ring.x, ring.y);
+      ctx.beginPath();
+      ctx.ellipse(ringX, ringY, radius, radius * proj.sp, 0, 0, 2 * Math.PI);
+      ctx.strokeStyle = "rgba(255,90,31,".concat(0.5 * (1 - age / 0.9), ")");
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
     }
-    let [r, d] = o(0, 20);
-    let [u, f] = o(0, 20, 6);
-    s.strokeStyle = INK;
-    s.lineWidth = 1.5;
-    s.beginPath();
-    s.moveTo(r, d);
-    s.lineTo(u, f);
-    s.stroke();
-    s.fillStyle = INK;
-    s.fillRect(u - 4, f - 4, 8, 8);
-    this.mono("mic", u + 10, f, INK, "left", 12);
-    let m = a.carH;
-    let g = Math.cos(m);
-    let v = Math.sin(m);
+    let [micBaseX, micBaseY] = toScreen(0, 20);
+    let [micX, micY] = toScreen(0, 20, 6);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(micBaseX, micBaseY);
+    ctx.lineTo(micX, micY);
+    ctx.stroke();
+    ctx.fillStyle = INK;
+    ctx.fillRect(micX - 4, micY - 4, 8, 8);
+    this.mono("mic", micX + 10, micY, INK, "left", 12);
+    let heading = state.carH;
+    let headCos = Math.cos(heading);
+    let headSin = Math.sin(heading);
     drawBox(
-      s,
-      l,
-      [a.carX - (4.6 * g) / 2 + (2 * v) / 2, a.carY - (4.6 * v) / 2 - (2 * g) / 2, 0],
-      [4.6 * g, 4.6 * v, 0],
-      [-(2 * v), 2 * g, 0],
+      ctx,
+      proj,
+      [
+        state.carX - (4.6 * headCos) / 2 + (2 * headSin) / 2,
+        state.carY - (4.6 * headSin) / 2 - (2 * headCos) / 2,
+        0,
+      ],
+      [4.6 * headCos, 4.6 * headSin, 0],
+      [-(2 * headSin), 2 * headCos, 0],
       [0, 0, 1.3],
       ["#6b7076", "#45494e", "#2b2e32"],
       INK,
       1,
     );
-    let [b, x] = o(a.carX, a.carY, 1.3);
-    s.strokeStyle = INK_DIM;
-    s.lineWidth = 1;
-    s.beginPath();
-    s.moveTo(b, x);
-    s.lineTo(b + 18, x - 26);
-    s.lineTo(b + 30, x - 26);
-    s.stroke();
-    this.mono(`${Math.round(3.6 * a.speed)} km/h`, b + 34, x - 26, INK, "left", 12, 600);
-    s.restore();
-    let y = -a.carX;
-    let M = 20 - a.carY;
-    let k = Math.hypot(y, M) || 1;
-    let w = 343 / Math.max(50, 343 - (a.speed * (g * y + v * M)) / k);
-    this.mono(h ? "oval  lap ".concat(a.lap + 1) : "flyby", 960, 220, INK, "center", 14, 600);
+    let [carSx, carSy] = toScreen(state.carX, state.carY, 1.3);
+    ctx.strokeStyle = INK_DIM;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(carSx, carSy);
+    ctx.lineTo(carSx + 18, carSy - 26);
+    ctx.lineTo(carSx + 30, carSy - 26);
+    ctx.stroke();
     this.mono(
-      `${fmt(k)} m to mic   doppler ×`.concat(fmt(w, 3)),
+      `${Math.round(3.6 * state.speed)} km/h`,
+      carSx + 34,
+      carSy - 26,
+      INK,
+      "left",
+      12,
+      600,
+    );
+    ctx.restore();
+    let toMicX = -state.carX;
+    let toMicY = 20 - state.carY;
+    let micDist = Math.hypot(toMicX, toMicY) || 1;
+    let doppler =
+      343 / Math.max(50, 343 - (state.speed * (headCos * toMicX + headSin * toMicY)) / micDist);
+    this.mono(
+      isOval ? "oval  lap ".concat(state.lap + 1) : "flyby",
+      960,
+      220,
+      INK,
+      "center",
+      14,
+      600,
+    );
+    this.mono(
+      `${fmt(micDist)} m to mic   doppler ×`.concat(fmt(doppler, 3)),
       960,
       242,
-      w > 1.003 ? HOT : INK_DIM,
+      doppler > 1.003 ? HOT : INK_DIM,
       "center",
       13,
     );
   }
-  mono(t, e, i, s, a, h = 13, l = 400, n) {
-    let o = this.g;
-    o.fillStyle = s;
-    o.font = `${l} `.concat(h, "px ").concat(monoFont.v);
-    o.textAlign = a;
-    o.textBaseline = "middle";
-    if (n) {
-      o.fillText(t, e, i, n);
+  mono(text, x, y, color, align, size = 13, weight = 400, maxWidth) {
+    let ctx = this.g;
+    ctx.fillStyle = color;
+    ctx.font = `${weight} `.concat(size, "px ").concat(monoFont.v);
+    ctx.textAlign = align;
+    ctx.textBaseline = "middle";
+    if (maxWidth) {
+      ctx.fillText(text, x, y, maxWidth);
     } else {
-      o.fillText(t, e, i);
+      ctx.fillText(text, x, y);
     }
   }
-  constructor(t) {
-    this.canvas = t;
+  constructor(canvas) {
+    this.canvas = canvas;
     this.bg = null;
     this.engine = new EngineView();
     this.k = 1;
@@ -1364,11 +1452,11 @@ class Dash {
     this.scopeGain = 1;
     this.imb = [0, 0];
     this.free = [0, 0];
-    this.g = t.getContext("2d");
-    this.stage = t.parentElement;
-    let e = getComputedStyle(t).getPropertyValue("--font-mono").trim();
-    if (e) {
-      monoFont.v = e;
+    this.g = canvas.getContext("2d");
+    this.stage = canvas.parentElement;
+    let cssFont = getComputedStyle(canvas).getPropertyValue("--font-mono").trim();
+    if (cssFont) {
+      monoFont.v = cssFont;
     }
     this.resize();
   }

@@ -15,114 +15,131 @@ let DRIVELINES = {
   cvt: { stiffness: 12, lash: 1, damping: 0.6 },
   direct: { stiffness: 60, lash: 0, damping: 0.5 },
 };
-function driveline(e) {
-  let h = DRIVELINES[e.gearbox ?? "manual"];
+function driveline(car) {
+  let defaults = DRIVELINES[car.gearbox ?? "manual"];
   return {
-    dlStiffness: e.driveline?.stiffness ?? h.stiffness,
-    dlLash: e.driveline?.lash ?? h.lash,
-    dlDamping: e.driveline?.damping ?? h.damping,
+    dlStiffness: car.driveline?.stiffness ?? defaults.stiffness,
+    dlLash: car.driveline?.lash ?? defaults.lash,
+    dlDamping: car.driveline?.damping ?? defaults.damping,
   };
 }
-function gearbox(e) {
-  let l = SHIFT_TIMES[e.gearbox ?? "manual"];
-  let t = e.gears.length;
+function gearbox(car) {
+  let defaults = SHIFT_TIMES[car.gearbox ?? "manual"];
+  let gearCount = car.gears.length;
   return {
-    shift: e.shiftTime ?? l.shift,
-    engage: e.engageTime ?? l.engage,
-    label: `${t}-spd `.concat(l.label),
+    shift: car.shiftTime ?? defaults.shift,
+    engage: car.engageTime ?? defaults.engage,
+    label: `${gearCount}-spd `.concat(defaults.label),
   };
 }
-function firingOrder(e) {
-  let a = (function (e) {
-    let a = e.cylinders;
-    if (e.layout === "rotary") {
-      let e = [];
-      for (let n = 0; n < a; n++) {
-        for (let r = 0; r < 3; r++) {
-          e.push({ angle: 360 * r + (360 * n) / a, bank: n % 2, cyl: 3 * n + r });
+function firingOrder(car) {
+  let events = (function (spec) {
+    let cylCount = spec.cylinders;
+    if (spec.layout === "rotary") {
+      let rotorEvents = [];
+      for (let rotor = 0; rotor < cylCount; rotor++) {
+        for (let face = 0; face < 3; face++) {
+          rotorEvents.push({
+            angle: 360 * face + (360 * rotor) / cylCount,
+            bank: rotor % 2,
+            cyl: 3 * rotor + face,
+          });
         }
       }
-      e.sort((e, a) => e.angle - a.angle || e.cyl - a.cyl);
-      return e;
+      rotorEvents.sort((a, b) => a.angle - b.angle || a.cyl - b.cyl);
+      return rotorEvents;
     }
-    let n = [];
-    let r = e.layout !== "inline";
-    if (e.crank === "even" || (e.layout === "inline" && e.crank === "shared")) {
-      let e = [];
-      for (let n = 0; n < a; n++) {
-        e.push({ angle: (720 * n) / a, bank: r ? n % 2 : 0, cyl: n });
+    let cylBases = [];
+    let isMultiBank = spec.layout !== "inline";
+    if (spec.crank === "even" || (spec.layout === "inline" && spec.crank === "shared")) {
+      let evenEvents = [];
+      for (let cylIndex = 0; cylIndex < cylCount; cylIndex++) {
+        evenEvents.push({
+          angle: (720 * cylIndex) / cylCount,
+          bank: isMultiBank ? cylIndex % 2 : 0,
+          cyl: cylIndex,
+        });
       }
-      return e;
+      return evenEvents;
     }
-    if (r) {
-      let r = Math.ceil(a / 2);
-      let i = e.layout === "flat" ? 0 : e.bankAngle;
-      let l = e.crank === "cross" || e.layout === "flat" ? 360 / r : 720 / r;
-      for (let e = 0; e < r; e++) {
-        let r = (e * l) % 360;
-        n.push({ base: r, bank: 0 });
-        if (n.length < a) {
-          n.push({ base: (r + i) % 360, bank: 1 });
+    if (isMultiBank) {
+      let pairCount = Math.ceil(cylCount / 2);
+      let bankOffset = spec.layout === "flat" ? 0 : spec.bankAngle;
+      let pairSpacing =
+        spec.crank === "cross" || spec.layout === "flat" ? 360 / pairCount : 720 / pairCount;
+      for (let pair = 0; pair < pairCount; pair++) {
+        let pairBase = (pair * pairSpacing) % 360;
+        cylBases.push({ base: pairBase, bank: 0 });
+        if (cylBases.length < cylCount) {
+          cylBases.push({ base: (pairBase + bankOffset) % 360, bank: 1 });
         }
       }
     } else {
-      for (let e = 0; e < a; e++) {
-        n.push({ base: ((360 * e) / a) % 360, bank: 0 });
+      for (let cylIndex = 0; cylIndex < cylCount; cylIndex++) {
+        cylBases.push({ base: ((360 * cylIndex) / cylCount) % 360, bank: 0 });
       }
     }
-    let i = null;
-    let l = [-1, -1 / 0, -1 / 0];
-    let t = 1 << a;
-    let o = Array(a);
-    for (let e = 0; e < t; e++) {
-      for (let r = 0; r < a; r++) {
-        o[r] = (n[r].base + ((e >> r) & 1) * 360) % 720;
+    let bestAngles = null;
+    let bestScore = [-1, -1 / 0, -1 / 0];
+    let comboCount = 1 << cylCount;
+    let angles = Array(cylCount);
+    for (let combo = 0; combo < comboCount; combo++) {
+      for (let cylIndex = 0; cylIndex < cylCount; cylIndex++) {
+        angles[cylIndex] = (cylBases[cylIndex].base + ((combo >> cylIndex) & 1) * 360) % 720;
       }
-      let r = (function (e, a) {
-        let n = gaps(e.slice().sort((e, a) => e - a));
-        let r = 0;
-        for (let n of [0, 1]) {
-          let i = e.filter((e, r) => a[r].bank === n).sort((e, a) => e - a);
-          if (i.length > 1) {
-            r += variance(gaps(i));
+      let score = (function (fireAngles, bases) {
+        let allGaps = gaps(fireAngles.slice().sort((a, b) => a - b));
+        let bankPenalty = 0;
+        for (let bank of [0, 1]) {
+          let bankAngles = fireAngles
+            .filter((angle, idx) => bases[idx].bank === bank)
+            .sort((a, b) => a - b);
+          if (bankAngles.length > 1) {
+            bankPenalty += variance(gaps(bankAngles));
           }
         }
-        return [Math.min(...n), -r, -variance(n)];
-      })(o, n);
+        return [Math.min(...allGaps), -bankPenalty, -variance(allGaps)];
+      })(angles, cylBases);
       if (
-        r[0] > l[0] ||
-        (r[0] === l[0] &&
-          (r[1] > l[1] + 1e-9 || (Math.abs(r[1] - l[1]) <= 1e-9 && r[2] > l[2] + 1e-9)))
+        score[0] > bestScore[0] ||
+        (score[0] === bestScore[0] &&
+          (score[1] > bestScore[1] + 1e-9 ||
+            (Math.abs(score[1] - bestScore[1]) <= 1e-9 && score[2] > bestScore[2] + 1e-9)))
       ) {
-        l = r;
-        i = o.slice();
+        bestScore = score;
+        bestAngles = angles.slice();
       }
     }
-    let s = i.map((e, a) => ({ angle: e, bank: n[a].bank, cyl: a }));
-    s.sort((e, a) => e.angle - a.angle || e.cyl - a.cyl);
-    return s;
-  })(e);
-  if (e.headers === "crossover" && e.layout !== "inline") {
-    a.slice()
-      .sort((e, a) => e.angle - a.angle)
-      .forEach((e, a) => (e.collector = a % 2));
+    let ordered = bestAngles.map((angle, cylIndex) => ({
+      angle: angle,
+      bank: cylBases[cylIndex].bank,
+      cyl: cylIndex,
+    }));
+    ordered.sort((a, b) => a.angle - b.angle || a.cyl - b.cyl);
+    return ordered;
+  })(car);
+  if (car.headers === "crossover" && car.layout !== "inline") {
+    events
+      .slice()
+      .sort((a, b) => a.angle - b.angle)
+      .forEach((cylEvent, order) => (cylEvent.collector = order % 2));
   }
-  return a;
+  return events;
 }
-function gaps(e) {
-  let a = [];
-  for (let n = 0; n < e.length; n++) {
-    let r = n + 1 < e.length ? e[n + 1] : e[0] + 720;
-    a.push(r - e[n]);
+function gaps(angles) {
+  let result = [];
+  for (let i = 0; i < angles.length; i++) {
+    let next = i + 1 < angles.length ? angles[i + 1] : angles[0] + 720;
+    result.push(next - angles[i]);
   }
-  return a;
+  return result;
 }
-function variance(e) {
-  if (e.length < 2) {
+function variance(values) {
+  if (values.length < 2) {
     return 0;
   }
-  let a = e.reduce((e, a) => e + a, 0) / e.length;
-  return e.reduce((e, n) => e + (n - a) * (n - a), 0) / e.length;
+  let mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  return values.reduce((sum, value) => sum + (value - mean) * (value - mean), 0) / values.length;
 }
 let DEFAULT_LIM_CUT = 0.06;
 let BASE = {
@@ -2230,43 +2247,43 @@ let ALL_CARS = [
       wind: 1.2,
     },
   },
-].sort((e, a) => e.name.localeCompare(a.name));
-let LISTED_CARS = ALL_CARS.filter((e) => !e.hidden && !e.wip);
+].sort((a, b) => a.name.localeCompare(b.name));
+let LISTED_CARS = ALL_CARS.filter((car) => !car.hidden && !car.wip);
 function listCars() {
   return new URLSearchParams(window.location.search).has("wip")
-    ? ALL_CARS.filter((e) => !e.hidden)
+    ? ALL_CARS.filter((car) => !car.hidden)
     : LISTED_CARS;
 }
 let CAR_KEY = "revving.car";
 function loadCar() {
   try {
-    let e = window.localStorage.getItem(CAR_KEY);
-    return listCars().find((a) => a.name === e);
-  } catch (e) {
+    let savedName = window.localStorage.getItem(CAR_KEY);
+    return listCars().find((car) => car.name === savedName);
+  } catch (err) {
     return;
   }
 }
-function saveCar(e) {
+function saveCar(carName) {
   try {
-    window.localStorage.setItem(CAR_KEY, e);
-  } catch (e) {}
+    window.localStorage.setItem(CAR_KEY, carName);
+  } catch (err) {}
 }
 let VOLUME_KEY = "revving.volume";
 function loadVolume() {
   try {
-    let e = Number(window.localStorage.getItem(VOLUME_KEY));
-    return Number.isFinite(e) && e > 0 && e <= 1 ? e : 1;
-  } catch (e) {
+    let volume = Number(window.localStorage.getItem(VOLUME_KEY));
+    return Number.isFinite(volume) && volume > 0 && volume <= 1 ? volume : 1;
+  } catch (err) {
     return 1;
   }
 }
-function saveVolume(e) {
+function saveVolume(volume) {
   try {
-    window.localStorage.setItem(VOLUME_KEY, String(e));
-  } catch (e) {}
+    window.localStorage.setItem(VOLUME_KEY, String(volume));
+  } catch (err) {}
 }
-function volumeToGain(e) {
-  return e * e;
+function volumeToGain(volume) {
+  return volume * volume;
 }
 export {
   loadVolume,

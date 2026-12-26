@@ -16,11 +16,13 @@ import { mapRpm } from "./synth.js";
 import { Dash } from "./dash.js";
 
 function mount(root) {
-  let byId = (e) => root.querySelector("#".concat(e));
+  let byId = (id) => root.querySelector("#".concat(id));
   let cleanups = [];
   let disposed = false;
   let savedCar =
-    loadCar() ?? ALL_CARS.find((t) => t.name === "Toyota Supra MkIV (2JZ-GTE)") ?? ALL_CARS[0];
+    loadCar() ??
+    ALL_CARS.find((candidate) => candidate.name === "Toyota Supra MkIV (2JZ-GTE)") ??
+    ALL_CARS[0];
   let car = { ...savedCar, gears: [...savedCar.gears] };
   let mic = 0.3;
   let body = 2.5;
@@ -88,21 +90,21 @@ function mount(root) {
     "finalDrive",
   ];
   let formatters = {
-    bankAngle: (t) => `${t}°`,
-    redline: (t) => `${t}`,
-    idleRpm: (t) => `${t}`,
-    peakTorque: (t) => `${t} Nm`,
-    inertia: (t) => `${t.toFixed(3)}`,
-    headerLength: (t) => `${t.toFixed(2)} m`,
-    collectorLength: (t) => `${t.toFixed(2)} m`,
-    tailLength: (t) => `${t.toFixed(2)} m`,
-    muffler: (t) => (t < 0.05 ? "straight" : t.toFixed(2)),
-    valveRpm: (t) => `${t}`,
-    valveCold: (t) => `${t} s`,
-    chamber: (t) => `${Math.round(343 / (2 * t))} Hz`,
-    intakeLength: (t) => `${t.toFixed(2)} m`,
-    mass: (t) => `${t} kg`,
-    finalDrive: (t) => t.toFixed(2),
+    bankAngle: (value) => `${value}°`,
+    redline: (value) => `${value}`,
+    idleRpm: (value) => `${value}`,
+    peakTorque: (value) => `${value} Nm`,
+    inertia: (value) => `${value.toFixed(3)}`,
+    headerLength: (value) => `${value.toFixed(2)} m`,
+    collectorLength: (value) => `${value.toFixed(2)} m`,
+    tailLength: (value) => `${value.toFixed(2)} m`,
+    muffler: (value) => (value < 0.05 ? "straight" : value.toFixed(2)),
+    valveRpm: (value) => `${value}`,
+    valveCold: (value) => `${value} s`,
+    chamber: (value) => `${Math.round(343 / (2 * value))} Hz`,
+    intakeLength: (value) => `${value.toFixed(2)} m`,
+    mass: (value) => `${value} kg`,
+    finalDrive: (value) => value.toFixed(2),
   };
   let firing = firingOrder(car);
   function sendParams(swap = false) {
@@ -166,11 +168,11 @@ function mount(root) {
       });
     }
     (function () {
-      for (let i of CAR_SLIDERS) {
-        byId(i).value = String(car[i]);
-        let s = root.querySelector("#".concat(i, "-val"));
-        if (s) {
-          s.textContent = (formatters[i] ?? String)(car[i]);
+      for (let key of CAR_SLIDERS) {
+        byId(key).value = String(car[key]);
+        let valueLabel = root.querySelector("#".concat(key, "-val"));
+        if (valueLabel) {
+          valueLabel.textContent = (formatters[key] ?? String)(car[key]);
         }
       }
       byId("layout").value = car.layout;
@@ -183,11 +185,11 @@ function mount(root) {
       }
     })();
     (function () {
-      let i = car.name.replace(/\s*\(.*\)\s*$/, "");
-      let s = car.name.match(/\((.*)\)/)?.[1] ?? "";
-      byId("carname").textContent = i;
+      let shortName = car.name.replace(/\s*\(.*\)\s*$/, "");
+      let engineCode = car.name.match(/\((.*)\)/)?.[1] ?? "";
+      byId("carname").textContent = shortName;
       byId("carspec").textContent = [
-        s,
+        engineCode,
         car.layout === "rotary"
           ? `${layoutName(car)} wankel`
           : `${layoutName(car)}`
@@ -204,40 +206,42 @@ function mount(root) {
       ]
         .filter(Boolean)
         .join(" \xb7 ");
-      for (let t of Array.from(carList.children)) {
-        t.classList.toggle("on", t.dataset.name === car.name);
+      for (let item of Array.from(carList.children)) {
+        item.classList.toggle("on", item.dataset.name === car.name);
       }
     })();
   }
-  let layoutName = (t) =>
-    t.layout === "rotary"
-      ? `${t.cylinders}-rotor`
-      : t.cylinders === 1
+  let layoutName = (config) =>
+    config.layout === "rotary"
+      ? `${config.cylinders}-rotor`
+      : config.cylinders === 1
         ? "single"
-        : `${t.layout === "inline" ? "I" : t.layout === "flat" ? "F" : "V"}`.concat(t.cylinders);
+        : `${config.layout === "inline" ? "I" : config.layout === "flat" ? "F" : "V"}`.concat(
+            config.cylinders,
+          );
   let carList = byId("carlist");
   carList.replaceChildren();
   let cars = listCars();
   byId("carcount").textContent = `${cars.length}`;
-  for (let t of cars) {
-    let e = document.createElement("button");
-    e.dataset.name = t.name;
-    e.dataset.search = `${t.name} `
-      .concat(layoutName(t), " ")
-      .concat(t.sound?.induction ?? "")
+  for (let entry of cars) {
+    let button = document.createElement("button");
+    button.dataset.name = entry.name;
+    button.dataset.search = `${entry.name} `
+      .concat(layoutName(entry), " ")
+      .concat(entry.sound?.induction ?? "")
       .toLowerCase();
-    let i = document.createElement("b");
-    i.textContent = layoutName(t);
-    let s = document.createElement("span");
-    s.textContent = t.name;
-    let l = document.createElement("small");
-    l.textContent = `${t.redline}`;
-    e.append(i, s, l);
-    e.onclick = () => {
-      selectCar(t.name);
+    let layoutTag = document.createElement("b");
+    layoutTag.textContent = layoutName(entry);
+    let nameLabel = document.createElement("span");
+    nameLabel.textContent = entry.name;
+    let redlineLabel = document.createElement("small");
+    redlineLabel.textContent = `${entry.redline}`;
+    button.append(layoutTag, nameLabel, redlineLabel);
+    button.onclick = () => {
+      selectCar(entry.name);
       closePicker();
     };
-    carList.appendChild(e);
+    carList.appendChild(button);
   }
   let picker = byId("picker");
   let carFilter = byId("carfilter");
@@ -253,33 +257,34 @@ function mount(root) {
     carFilter.blur();
   }
   function filterCars() {
-    let t = carFilter.value.trim().toLowerCase();
-    for (let e of Array.from(carList.children)) {
-      e.hidden = !!t && !t.split(/\s+/).every((t) => e.dataset.search.includes(t));
+    let query = carFilter.value.trim().toLowerCase();
+    for (let item of Array.from(carList.children)) {
+      item.hidden =
+        !!query && !query.split(/\s+/).every((word) => item.dataset.search.includes(word));
     }
   }
-  function stepCar(t) {
-    let e = Math.max(
+  function stepCar(direction) {
+    let currentIndex = Math.max(
       0,
-      cars.findIndex((t) => t.name === car.name),
+      cars.findIndex((entry) => entry.name === car.name),
     );
-    selectCar(cars[(e + t + cars.length) % cars.length].name);
+    selectCar(cars[(currentIndex + direction + cars.length) % cars.length].name);
   }
   carFilter.oninput = filterCars;
-  carFilter.onkeydown = (t) => {
-    if (t.key === "Escape") {
+  carFilter.onkeydown = (event) => {
+    if (event.key === "Escape") {
       closePicker();
     }
-    if (t.key === "Enter") {
-      let t = Array.from(carList.children).find((t) => !t.hidden);
-      if (t) {
-        t.click();
+    if (event.key === "Enter") {
+      let firstVisible = Array.from(carList.children).find((item) => !item.hidden);
+      if (firstVisible) {
+        firstVisible.click();
       }
     }
-    t.stopPropagation();
+    event.stopPropagation();
   };
-  picker.onclick = (t) => {
-    if (t.target === picker) {
+  picker.onclick = (event) => {
+    if (event.target === picker) {
       closePicker();
     }
   };
@@ -314,9 +319,9 @@ function mount(root) {
     blowdownSharp: 0,
     bov: "vent",
   };
-  function applySound(e) {
-    Object.assign(sound, e);
-    for (let t of [
+  function applySound(soundPreset) {
+    Object.assign(sound, soundPreset);
+    for (let key of [
       "pops",
       "popRate",
       "popSub",
@@ -336,8 +341,8 @@ function mount(root) {
       "lag",
       "mguk",
     ]) {
-      byId(t).value = String(sound[t]);
-      byId(`${t}-val`).textContent = sound[t].toFixed(2);
+      byId(key).value = String(sound[key]);
+      byId(`${key}-val`).textContent = sound[key].toFixed(2);
     }
     byId("induction").value = sound.induction;
     byId("bov").value = sound.bov;
@@ -351,28 +356,28 @@ function mount(root) {
         ? "off"
         : cabin.toFixed(2);
   }
-  function selectCar(t) {
-    let e = ALL_CARS.find((e) => e.name === t);
-    let i = car;
-    car = { ...e, gears: [...e.gears] };
-    saveCar(e.name);
-    applySound({ ...SOUND_DEFAULTS, ...e.sound });
+  function selectCar(name) {
+    let selected = ALL_CARS.find((candidate) => candidate.name === name);
+    let previousCar = car;
+    car = { ...selected, gears: [...selected.gears] };
+    saveCar(selected.name);
+    applySound({ ...SOUND_DEFAULTS, ...selected.sound });
     showCabin();
     if (controls.gear > car.gears.length) {
       controls.gear = car.gears.length;
     }
     if (controls.gear > 0 && state.speed > 1) {
-      let t = mapRpm(state.rpm, i, car);
-      let e = car.gears.length;
-      let s = 1 / 0;
+      let targetRpm = mapRpm(state.rpm, previousCar, car);
+      let bestGear = car.gears.length;
+      let bestDiff = 1 / 0;
       for (let i = 1; i <= car.gears.length; i++) {
-        let a = rpmInGear(i);
-        if (!(a > car.redline || Math.abs(a - t) >= s)) {
-          e = i;
-          s = Math.abs(a - t);
+        let gearRpm = rpmInGear(i);
+        if (!(gearRpm > car.redline || Math.abs(gearRpm - targetRpm) >= bestDiff)) {
+          bestGear = i;
+          bestDiff = Math.abs(gearRpm - targetRpm);
         }
       }
-      controls.gear = e;
+      controls.gear = bestGear;
     }
     launchArmed = false;
     launching = false;
@@ -382,17 +387,17 @@ function mount(root) {
   }
   applySound({ ...SOUND_DEFAULTS, ...car.sound });
   showCabin();
-  for (let t of CAR_SLIDERS) {
-    byId(t).oninput = (e) => {
-      let i = Number(e.target.value);
-      if (Number.isFinite(i)) {
-        car[t] = t === "cylinders" ? Math.max(1, Math.min(16, Math.round(i))) : i;
+  for (let key of CAR_SLIDERS) {
+    byId(key).oninput = (event) => {
+      let value = Number(event.target.value);
+      if (Number.isFinite(value)) {
+        car[key] = key === "cylinders" ? Math.max(1, Math.min(16, Math.round(value))) : value;
         sendParams();
       }
     };
   }
-  byId("layout").onchange = (t) => {
-    car.layout = t.target.value;
+  byId("layout").onchange = (event) => {
+    car.layout = event.target.value;
     if (car.layout === "flat") {
       car.bankAngle = 180;
     } else {
@@ -402,34 +407,34 @@ function mount(root) {
     }
     sendParams();
   };
-  byId("crank").onchange = (t) => {
-    car.crank = t.target.value;
+  byId("crank").onchange = (event) => {
+    car.crank = event.target.value;
     sendParams();
   };
-  byId("valve").onchange = (t) => {
-    car.valve = t.target.value;
+  byId("valve").onchange = (event) => {
+    car.valve = event.target.value;
     sendParams();
   };
-  byId("limiter").onchange = (t) => {
-    car.limiter = t.target.value;
+  byId("limiter").onchange = (event) => {
+    car.limiter = event.target.value;
     sendParams();
   };
-  byId("mic").oninput = (t) => {
-    mic = Number(t.target.value);
+  byId("mic").oninput = (event) => {
+    mic = Number(event.target.value);
     byId("mic-val").textContent = mic < 0.33 ? "tail" : mic < 0.66 ? "mixed" : "bay";
     sendParams();
   };
-  byId("body").oninput = (t) => {
-    body = Number(t.target.value);
+  byId("body").oninput = (event) => {
+    body = Number(event.target.value);
     byId("body-val").textContent = body.toFixed(2);
     sendParams();
   };
-  byId("room").oninput = (t) => {
-    room = Number(t.target.value);
+  byId("room").oninput = (event) => {
+    room = Number(event.target.value);
     byId("room-val").textContent = room.toFixed(2);
     sendParams();
   };
-  for (let t of [
+  for (let key of [
     "pops",
     "popRate",
     "popSub",
@@ -455,58 +460,58 @@ function mount(root) {
     "flHiss",
     "flLevel",
   ]) {
-    byId(t).oninput = (e) => {
-      sound[t] = Number(e.target.value);
-      byId(`${t}-val`).textContent = sound[t].toFixed(2);
+    byId(key).oninput = (event) => {
+      sound[key] = Number(event.target.value);
+      byId(`${key}-val`).textContent = sound[key].toFixed(2);
       sendParams();
     };
   }
-  function toggleScene(t) {
-    scene = scene === t ? "none" : t;
+  function toggleScene(name) {
+    scene = scene === name ? "none" : name;
     byId("flyby").classList.toggle("on", scene === "flyby");
     byId("oval").classList.toggle("on", scene === "oval");
     byId("flyexit").hidden = scene === "none";
     byId("flyexit").textContent = scene === "oval" ? "exit oval (O)" : "exit flyby (F)";
     sendParams();
   }
-  byId("induction").onchange = (e) => {
-    sound.induction = e.target.value;
+  byId("induction").onchange = (event) => {
+    sound.induction = event.target.value;
     root.dataset.induction = sound.induction;
     sendParams();
   };
-  byId("bov").onchange = (t) => {
-    sound.bov = t.target.value;
+  byId("bov").onchange = (event) => {
+    sound.bov = event.target.value;
     sendParams();
   };
   root.dataset.induction = sound.induction;
-  byId("tc").onchange = (t) => {
-    tractionControl = t.target.checked;
+  byId("tc").onchange = (event) => {
+    tractionControl = event.target.checked;
     sendParams();
   };
   byId("flyby").onclick = () => toggleScene("flyby");
   byId("oval").onclick = () => toggleScene("oval");
   byId("flyexit").onclick = () => toggleScene(scene);
-  byId("tunnel").onchange = (t) => {
-    tunnel = t.target.checked;
+  byId("tunnel").onchange = (event) => {
+    tunnel = event.target.checked;
     sendParams();
   };
-  byId("cabin").oninput = (t) => {
-    cabin = Number(t.target.value);
+  byId("cabin").oninput = (event) => {
+    cabin = Number(event.target.value);
     byId("cabin-val").textContent = cabin === 0 ? "off" : cabin.toFixed(2);
     sendParams();
   };
-  byId("wind").oninput = (t) => {
-    wind = Number(t.target.value);
+  byId("wind").oninput = (event) => {
+    wind = Number(event.target.value);
     byId("wind-val").textContent = wind === 0 ? "off" : wind.toFixed(2);
     sendParams();
   };
-  byId("clip").oninput = (t) => {
-    clip = Number(t.target.value);
+  byId("clip").oninput = (event) => {
+    clip = Number(event.target.value);
     byId("clip-val").textContent = clip === 0 ? "off" : clip.toFixed(2);
     sendParams();
   };
-  byId("master").oninput = (t) => {
-    drive = Number(t.target.value);
+  byId("master").oninput = (event) => {
+    drive = Number(event.target.value);
     byId("master-val").textContent = drive.toFixed(2);
     sendParams();
   };
@@ -570,31 +575,33 @@ function mount(root) {
     lap: 0,
   };
   let flash = new Float32Array(16);
-  function shift(t) {
-    let e = Math.max(0, Math.min(car.gears.length, controls.gear + t));
-    if (e !== controls.gear) {
-      if (t < 0 && e > 0 && rpmInGear(e) > 1.02 * car.redline) {
+  function shift(delta) {
+    let newGear = Math.max(0, Math.min(car.gears.length, controls.gear + delta));
+    if (newGear !== controls.gear) {
+      if (delta < 0 && newGear > 0 && rpmInGear(newGear) > 1.02 * car.redline) {
         shiftDenied = 0.5;
         return;
       }
-      controls.gear = e;
+      controls.gear = newGear;
       if (byId("autoclutch").checked) {
-        shiftTimer = (downshifting = t < 0 && e > 0 && state.speed > 1) ? 0.7 : gearbox(car).shift;
+        shiftTimer = (downshifting = delta < 0 && newGear > 0 && state.speed > 1)
+          ? 0.7
+          : gearbox(car).shift;
         engageTime = state.speed > 1 ? Math.min(0.18, gearbox(car).engage) : gearbox(car).engage;
         shiftSettling = state.speed > 1;
       }
-      if (t > 0 && e > 1) {
+      if (delta > 0 && newGear > 1) {
         hasShiftedUp = true;
       }
     }
   }
   function toggleTune() {
-    let e = root.classList.toggle("tuning");
-    byId("tune").classList.toggle("on", e);
+    let isTuning = root.classList.toggle("tuning");
+    byId("tune").classList.toggle("on", isTuning);
   }
-  function setIgnition(t) {
-    controls.ignition = t;
-    if (!t) {
+  function setIgnition(on) {
+    controls.ignition = on;
+    if (!on) {
       crankTimer = 0;
       controls.starter = false;
     }
@@ -620,100 +627,100 @@ function mount(root) {
       enginePressedAt = 0;
     }
   }
-  engineButton.onpointerdown = (t) => {
-    t.preventDefault();
+  engineButton.onpointerdown = (event) => {
+    event.preventDefault();
     pressEngine();
   };
   engineButton.onpointerup = releaseEngine;
   engineButton.onpointerleave = releaseEngine;
   setIgnition(true);
   let keyHints = Array.from(root.querySelectorAll("[data-k]"));
-  for (let t of keyHints) {
-    let e = t.dataset.k;
-    t.onpointerdown = (t) => {
-      t.preventDefault();
-      keys.add(e);
-      if (e === "e") {
+  for (let hint of keyHints) {
+    let hintKey = hint.dataset.k;
+    hint.onpointerdown = (event) => {
+      event.preventDefault();
+      keys.add(hintKey);
+      if (hintKey === "e") {
         shift(1);
       }
-      if (e === "q") {
+      if (hintKey === "q") {
         shift(-1);
       }
     };
-    t.onpointerup = t.onpointerleave = () => keys.delete(e);
+    hint.onpointerup = hint.onpointerleave = () => keys.delete(hintKey);
   }
-  let isTextInput = (t) =>
-    t instanceof HTMLInputElement && (t.type === "number" || t.type === "text");
-  for (let e of Array.from(root.querySelectorAll("input[type=range]"))) {
-    e.addEventListener("pointerup", () => setTimeout(() => e.blur(), 0));
-    e.addEventListener("change", () => e.blur());
+  let isTextInput = (element) =>
+    element instanceof HTMLInputElement && (element.type === "number" || element.type === "text");
+  for (let slider of Array.from(root.querySelectorAll("input[type=range]"))) {
+    slider.addEventListener("pointerup", () => setTimeout(() => slider.blur(), 0));
+    slider.addEventListener("change", () => slider.blur());
   }
-  root.addEventListener("change", (t) => t.target.blur());
-  root.addEventListener("click", (t) => {
-    let e = t.target.closest("button, input[type=checkbox]");
-    if (e) {
-      e.blur();
+  root.addEventListener("change", (event) => event.target.blur());
+  root.addEventListener("click", (event) => {
+    let control = event.target.closest("button, input[type=checkbox]");
+    if (control) {
+      control.blur();
     }
   });
-  let onKeyDown = (e) => {
+  let onKeyDown = (event) => {
     if (
-      isTextInput(e.target) ||
-      ((e.key === " " || e.key.startsWith("Arrow")) && e.preventDefault(), e.repeat)
+      isTextInput(event.target) ||
+      ((event.key === " " || event.key.startsWith("Arrow")) && event.preventDefault(), event.repeat)
     ) {
       return;
     }
-    let i = e.key.toLowerCase();
-    keys.add(i);
-    if (i === "e" || i === "arrowright") {
+    let key = event.key.toLowerCase();
+    keys.add(key);
+    if (key === "e" || key === "arrowright") {
       shift(1);
     }
-    if (i === "q" || i === "arrowleft") {
+    if (key === "q" || key === "arrowleft") {
       shift(-1);
     }
-    if (i === "i") {
+    if (key === "i") {
       setIgnition(!controls.ignition);
     }
-    if (i === "l") {
+    if (key === "l") {
       toggleLaunch();
     }
-    if (i === "enter") {
+    if (key === "enter") {
       pressEngine();
     }
-    if (i === "f") {
+    if (key === "f") {
       toggleScene("flyby");
     }
-    if (i === "o") {
+    if (key === "o") {
       toggleScene("oval");
     }
-    if (i === "t") {
-      let t = byId("tunnel");
-      t.checked = !t.checked;
-      t.dispatchEvent(new Event("change", { bubbles: true }));
+    if (key === "t") {
+      let tunnelToggle = byId("tunnel");
+      tunnelToggle.checked = !tunnelToggle.checked;
+      tunnelToggle.dispatchEvent(new Event("change", { bubbles: true }));
     }
-    if (i === "r") {
+    if (key === "r") {
       toggleRecording();
     }
-    if (i === "c") {
-      e.preventDefault();
+    if (key === "c") {
+      event.preventDefault();
       openPicker();
     }
-    if (i === "[") {
+    if (key === "[") {
       stepCar(-1);
     }
-    if (i === "]") {
+    if (key === "]") {
       stepCar(1);
     }
-    if (i === "escape" && root.classList.contains("tuning")) {
+    if (key === "escape" && root.classList.contains("tuning")) {
       toggleTune();
     }
   };
-  let onKeyUp = (t) => {
-    let e = t.key.toLowerCase();
-    if (isTextInput(t.target)) {
-      return void keys.delete(e);
+  let onKeyUp = (event) => {
+    let key = event.key.toLowerCase();
+    if (isTextInput(event.target)) {
+      return void keys.delete(key);
     }
-    keys.delete(e);
-    if (e === "enter") {
+    keys.delete(key);
+    if (key === "enter") {
       releaseEngine();
     }
   };
@@ -744,9 +751,9 @@ function mount(root) {
       hiddenAt = performance.now();
       if (!hiddenTimer) {
         hiddenTimer = window.setInterval(() => {
-          let t = performance.now();
-          updateControls(Math.min(1, (t - hiddenAt) / 1e3));
-          hiddenAt = t;
+          let now = performance.now();
+          updateControls(Math.min(1, (now - hiddenAt) / 1e3));
+          hiddenAt = now;
           checkAudioClock();
         }, 250);
       }
@@ -771,24 +778,24 @@ function mount(root) {
     if (!audio || !audioReady) {
       return;
     }
-    let t = (Date.now() - wallClock) / 1e3;
-    let e = audio.currentTime - audioClock;
+    let wallElapsed = (Date.now() - wallClock) / 1e3;
+    let audioElapsed = audio.currentTime - audioClock;
     wallClock = Date.now();
     audioClock = audio.currentTime;
-    if (t > 2 && t - e > 1.5) {
+    if (wallElapsed > 2 && wallElapsed - audioElapsed > 1.5) {
       restartAudio();
     }
   }
   async function restartAudio() {
-    let t = audio;
-    if (t && !restarting && t.state === "running") {
+    let context = audio;
+    if (context && !restarting && context.state === "running") {
       restarting = true;
       try {
-        await t.suspend();
-        await t.resume();
+        await context.suspend();
+        await context.resume();
       } finally {
         restarting = false;
-        audioClock = t.currentTime;
+        audioClock = context.currentTime;
         wallClock = Date.now();
       }
     }
@@ -808,10 +815,11 @@ function mount(root) {
   function launchRpm() {
     return car.launchRpm ?? 0;
   }
-  function rpmInGear(t = controls.gear) {
-    return t === 0
+  function rpmInGear(gear = controls.gear) {
+    return gear === 0
       ? 0
-      : ((state.speed / car.wheelRadius) * car.gears[t - 1] * car.finalDrive * 60) / (2 * Math.PI);
+      : ((state.speed / car.wheelRadius) * car.gears[gear - 1] * car.finalDrive * 60) /
+          (2 * Math.PI);
   }
   function toggleLaunch() {
     if (launchArmed) {
@@ -828,58 +836,58 @@ function mount(root) {
       }
     }
   }
-  function updateControls(t) {
-    let e = keys.has("w") || keys.has("arrowup");
-    let i = keys.has("s") || keys.has("arrowdown");
-    if (e) {
-      controls.throttle = Math.min(1, controls.throttle + t / 0.18);
+  function updateControls(dt) {
+    let throttleKey = keys.has("w") || keys.has("arrowup");
+    let brakeKey = keys.has("s") || keys.has("arrowdown");
+    if (throttleKey) {
+      controls.throttle = Math.min(1, controls.throttle + dt / 0.18);
     } else {
       if (throttleHeld) {
-        controls.throttle = Math.max(0, controls.throttle - t / 0.2);
+        controls.throttle = Math.max(0, controls.throttle - dt / 0.2);
       }
     }
-    throttleHeld = e || (throttleHeld && controls.throttle > 0);
-    if (i) {
-      controls.brake = Math.min(1, controls.brake + t / 0.15);
+    throttleHeld = throttleKey || (throttleHeld && controls.throttle > 0);
+    if (brakeKey) {
+      controls.brake = Math.min(1, controls.brake + dt / 0.15);
     } else {
       if (brakeHeld) {
-        controls.brake = Math.max(0, controls.brake - t / 0.15);
+        controls.brake = Math.max(0, controls.brake - dt / 0.15);
       }
     }
-    brakeHeld = i || (brakeHeld && controls.brake > 0);
-    (function (t) {
-      let n = navigator.getGamepads?.()[0];
-      if (!n) {
+    brakeHeld = brakeKey || (brakeHeld && controls.brake > 0);
+    (function (padIndex) {
+      let pad = navigator.getGamepads?.()[0];
+      if (!pad) {
         return;
       }
-      let o = (t) => {
-        return !!n.buttons[t]?.pressed;
+      let isPressed = (index) => {
+        return !!pad.buttons[index]?.pressed;
       };
-      let r = n.buttons[7]?.value ?? 0;
-      let c = n.buttons[6]?.value ?? 0;
-      if (r > 0.02 || padThrottle) {
-        controls.throttle = r;
-        padThrottle = r > 0.02;
+      let rightTrigger = pad.buttons[7]?.value ?? 0;
+      let leftTrigger = pad.buttons[6]?.value ?? 0;
+      if (rightTrigger > 0.02 || padThrottle) {
+        controls.throttle = rightTrigger;
+        padThrottle = rightTrigger > 0.02;
       }
-      if (c > 0.02 || padBrake) {
-        controls.brake = c;
-        padBrake = c > 0.02;
+      if (leftTrigger > 0.02 || padBrake) {
+        controls.brake = leftTrigger;
+        padBrake = leftTrigger > 0.02;
       }
-      if (o(5) && !padButtons[5]) {
+      if (isPressed(5) && !padButtons[5]) {
         shift(1);
       }
-      if (o(4) && !padButtons[4]) {
+      if (isPressed(4) && !padButtons[4]) {
         shift(-1);
       }
-      if (o(0) && !padButtons[0]) {
+      if (isPressed(0) && !padButtons[0]) {
         setIgnition(true);
         crankTimer = 3;
       }
-      padClutch = !!o(2);
-      padButtons = n.buttons.map((t) => t.pressed);
+      padClutch = !!isPressed(2);
+      padButtons = pad.buttons.map((button) => button.pressed);
     })(0);
     if (crankTimer > 0) {
-      crankTimer -= t;
+      crankTimer -= dt;
       controls.starter = true;
       if (state.running) {
         crankTimer = 0;
@@ -891,10 +899,10 @@ function mount(root) {
       }
     }
     if (shiftDenied > 0) {
-      shiftDenied -= t;
+      shiftDenied -= dt;
     }
     if (flareTimer > 0) {
-      flareTimer -= t;
+      flareTimer -= dt;
       if (state.rpm > startFlareRpm()) {
         flareTimer = 0;
       }
@@ -914,58 +922,65 @@ function mount(root) {
       (controls.launch = launchRpm()),
       launching)
     ) {
-      launchTime += t;
-      let e = rpmInGear();
-      let i = Math.min(
+      launchTime += dt;
+      let gearRpm = rpmInGear();
+      let rampRpm = Math.min(
         0.95 * car.redline,
-        launchRpm() + Math.max(0.45 * e, 0.08 * car.redline * launchTime),
+        launchRpm() + Math.max(0.45 * gearRpm, 0.08 * car.redline * launchTime),
       );
-      if (launchHookRpm === 0 && e > 0.9 * i) {
-        launchHookRpm = i;
+      if (launchHookRpm === 0 && gearRpm > 0.9 * rampRpm) {
+        launchHookRpm = rampRpm;
       }
-      let s = launchHookRpm || i;
-      let a = launchHookRpm > 0 && e > 0.97 * launchHookRpm;
-      controls.launch = a ? 0 : s;
-      let h = Math.max(0.35, gearbox(car).engage);
-      let l =
-        (s -
+      let holdRpm = launchHookRpm || rampRpm;
+      let hooked = launchHookRpm > 0 && gearRpm > 0.97 * launchHookRpm;
+      controls.launch = hooked ? 0 : holdRpm;
+      let engageDuration = Math.max(0.35, gearbox(car).engage);
+      let rpmDeficit =
+        (holdRpm -
           (launchRpmSmooth = Math.min(
             state.rpm,
-            launchRpmSmooth + (state.rpm - launchRpmSmooth) * Math.min(1, t / 0.12),
+            launchRpmSmooth + (state.rpm - launchRpmSmooth) * Math.min(1, dt / 0.12),
           ))) /
-        s;
-      let o = Math.max(0, (launchRpmPrev - state.rpm) / s / t);
+        holdRpm;
+      let rpmDropRate = Math.max(0, (launchRpmPrev - state.rpm) / holdRpm / dt);
       launchRpmPrev = state.rpm;
       clutchPos = Math.max(
         0.1,
         Math.min(
           1,
           clutchPos +
-            (a ? 1 / h : Math.max(-1 / 0.6, Math.min(1 / h, 10 * (0.105 - l) - 0.6 * o))) * t,
+            (hooked
+              ? 1 / engageDuration
+              : Math.max(
+                  -1 / 0.6,
+                  Math.min(1 / engageDuration, 10 * (0.105 - rpmDeficit) - 0.6 * rpmDropRate),
+                )) *
+              dt,
         ),
       );
-      if ((a && clutchPos >= 0.98) || 3.6 * state.speed > 70) {
+      if ((hooked && clutchPos >= 0.98) || 3.6 * state.speed > 70) {
         launchArmed = false;
         launching = false;
         controls.launch = 0;
       }
     }
-    let s = byId("launch");
-    s.hidden = !launchRpm();
-    s.classList.toggle("on", launchArmed);
+    let launchButton = byId("launch");
+    launchButton.hidden = !launchRpm();
+    launchButton.classList.toggle("on", launchArmed);
     byId("launchlbl").textContent = launchArmed
       ? launching
         ? "go"
         : "launch ".concat(launchRpm())
       : "launch";
-    let a = state.running
+    let launchBlockedReason = state.running
       ? state.speed > 1
         ? "only from a standstill"
         : ""
       : "engine not running";
-    s.disabled = !launchArmed && a !== "";
-    s.title = a || "hold ".concat(launchRpm(), " rpm, throttle to go (L)");
-    let h =
+    launchButton.disabled = !launchArmed && launchBlockedReason !== "";
+    launchButton.title =
+      launchBlockedReason || "hold ".concat(launchRpm(), " rpm, throttle to go (L)");
+    let engineState =
       state.running && controls.ignition
         ? "running"
         : controls.starter || crankTimer > 0
@@ -973,32 +988,34 @@ function mount(root) {
           : !controls.ignition && state.rpm > 150
             ? "stopping"
             : "start";
-    if (engineButton.dataset.state !== h) {
-      engineButton.dataset.state = h;
+    if (engineButton.dataset.state !== engineState) {
+      engineButton.dataset.state = engineState;
       byId("enginelbl").textContent =
-        h === "running"
+        engineState === "running"
           ? "stop"
-          : h === "cranking"
+          : engineState === "cranking"
             ? "cranking…"
-            : h === "stopping"
+            : engineState === "stopping"
               ? "stopping…"
               : "start";
       engineButton.title =
-        h === "running" ? "stop the engine (Enter)" : "tap to start, hold to crank (Enter)";
+        engineState === "running"
+          ? "stop the engine (Enter)"
+          : "tap to start, hold to crank (Enter)";
     }
-    let o = 1;
+    let clutch = 1;
     if (keys.has(" ") || padClutch) {
-      o = 0;
+      clutch = 0;
     }
     if (launchArmed && !launching) {
-      o = 0;
+      clutch = 0;
     }
-    let r = 0;
-    if (shiftTimer > 0 && ((shiftTimer -= t), (o = 0), downshifting && controls.gear > 0)) {
-      let t = rpmInGear();
-      if (t < car.redline) {
-        r = Math.max(0, Math.min(1, (1.02 * t - state.rpm) / 800 + 0.15));
-        if (Math.abs(state.rpm - t) < 0.03 * t) {
+    let blipThrottle = 0;
+    if (shiftTimer > 0 && ((shiftTimer -= dt), (clutch = 0), downshifting && controls.gear > 0)) {
+      let gearRpm = rpmInGear();
+      if (gearRpm < car.redline) {
+        blipThrottle = Math.max(0, Math.min(1, (1.02 * gearRpm - state.rpm) / 800 + 0.15));
+        if (Math.abs(state.rpm - gearRpm) < 0.03 * gearRpm) {
           shiftTimer = 0;
           engageTime = Math.min(0.12, gearbox(car).engage);
         }
@@ -1007,23 +1024,26 @@ function mount(root) {
       }
     }
     if (launching) {
-      o = Math.min(o, clutchPos);
+      clutch = Math.min(clutch, clutchPos);
       clutchTarget = clutchPos;
     } else if (byId("autoclutch").checked && controls.gear > 0) {
-      let e = 1.25 * car.idleRpm;
-      let i = Math.max(
+      let engageRpm = 1.25 * car.idleRpm;
+      let progress = Math.max(
         0,
-        Math.min(1, (Math.max(state.rpm, rpmInGear()) - e) / (0.25 * (car.redline - e))),
+        Math.min(
+          1,
+          (Math.max(state.rpm, rpmInGear()) - engageRpm) / (0.25 * (car.redline - engageRpm)),
+        ),
       );
-      let s = i * i * (3 - 2 * i);
-      clutchTarget = s;
-      let a = engageTime;
-      clutchPos += Math.max(-t / 0.05, Math.min(t / a, s - clutchPos));
-      o = Math.min(o, clutchPos);
+      let smoothProgress = progress * progress * (3 - 2 * progress);
+      clutchTarget = smoothProgress;
+      let engageDuration = engageTime;
+      clutchPos += Math.max(-dt / 0.05, Math.min(dt / engageDuration, smoothProgress - clutchPos));
+      clutch = Math.min(clutch, clutchPos);
     } else {
-      clutchPos = o;
+      clutchPos = clutch;
     }
-    controls.clutch = o;
+    controls.clutch = clutch;
     if (
       shiftSettling &&
       shiftTimer <= 0 &&
@@ -1034,14 +1054,14 @@ function mount(root) {
     if (controls.gear === 0) {
       shiftSettling = false;
     }
-    let c = shiftSettling
-      ? r
-      : Math.max(controls.throttle, r, flareTimer > 0 ? 0.55 : 0, launchArmed ? 1 : 0);
-    let p = { ...controls, throttle: c };
-    let u = JSON.stringify(p);
-    if (u !== lastControls && synthNode) {
-      synthNode.port.postMessage({ type: "controls", controls: p });
-      lastControls = u;
+    let effectiveThrottle = shiftSettling
+      ? blipThrottle
+      : Math.max(controls.throttle, blipThrottle, flareTimer > 0 ? 0.55 : 0, launchArmed ? 1 : 0);
+    let sentControls = { ...controls, throttle: effectiveThrottle };
+    let serialized = JSON.stringify(sentControls);
+    if (serialized !== lastControls && synthNode) {
+      synthNode.port.postMessage({ type: "controls", controls: sentControls });
+      lastControls = serialized;
     }
   }
   byId("launch").onclick = toggleLaunch;
@@ -1050,7 +1070,7 @@ function mount(root) {
   let synthNode = null;
   async function startAudio() {
     audio = new AudioContext({ latencyHint: "interactive" });
-    let e = audio.resume(); // resolves once the context is running
+    let resumed = audio.resume(); // resolves once the context is running
     await audio.audioWorklet.addModule("./worklet.js");
     synthNode = new AudioWorkletNode(audio, "engine", { outputChannelCount: [2] });
     (analyser = audio.createAnalyser()).fftSize = 2048;
@@ -1058,12 +1078,12 @@ function mount(root) {
     spectrum = new Uint8Array(analyser.frequencyBinCount);
     wave = new Float32Array(analyser.fftSize);
     synthNode.connect(analyser);
-    synthNode.port.onmessage = (t) => {
-      if (t.data.type === "state") {
-        state = t.data.state;
-        for (let t = 0; t < 16; t++) {
-          if (state.fired & (1 << t)) {
-            flash[t] = 1;
+    synthNode.port.onmessage = (message) => {
+      if (message.data.type === "state") {
+        state = message.data.state;
+        for (let i = 0; i < 16; i++) {
+          if (state.fired & (1 << i)) {
+            flash[i] = 1;
           }
         }
         dash.onState(state, performance.now(), firing, car);
@@ -1072,7 +1092,7 @@ function mount(root) {
     (volumeNode = audio.createGain()).gain.value = volumeToGain(volume);
     synthNode.connect(volumeNode);
     volumeNode.connect(audio.destination);
-    await e;
+    await resumed;
     sendParams();
     lastControls = "";
     wallClock = Date.now();
@@ -1094,12 +1114,12 @@ function mount(root) {
     "video/webm",
   ];
   async function captureTab() {
-    let t = navigator.mediaDevices;
-    if (!t?.getDisplayMedia) {
+    let mediaDevices = navigator.mediaDevices;
+    if (!mediaDevices?.getDisplayMedia) {
       return null;
     }
     try {
-      let i = await t.getDisplayMedia({
+      let stream = await mediaDevices.getDisplayMedia({
         video: { frameRate: 60, width: { ideal: 3840 }, height: { ideal: 2160 } },
         audio: false,
         preferCurrentTab: true,
@@ -1107,59 +1127,65 @@ function mount(root) {
         surfaceSwitching: "exclude",
         monitorTypeSurfaces: "exclude",
       });
-      return i.getVideoTracks()[0] ?? null;
-    } catch (t) {
+      return stream.getVideoTracks()[0] ?? null;
+    } catch (error) {
       return null;
     }
   }
-  async function steadySize(t) {
-    let e = window;
-    if (!e.MediaStreamTrackProcessor || !e.MediaStreamTrackGenerator) {
-      return t;
+  async function steadySize(track) {
+    let win = window;
+    if (!win.MediaStreamTrackProcessor || !win.MediaStreamTrackGenerator) {
+      return track;
     }
-    let i = new e.MediaStreamTrackGenerator({ kind: "video" });
-    let s = new OffscreenCanvas(2, 2);
-    let a = s.getContext("2d", { alpha: false });
-    let h = performance.now();
-    let l = h;
-    let n = 0;
-    let o = 0;
-    let r = false;
-    return new Promise((c) => {
-      let p = new TransformStream({
-        transform(t, e) {
-          let p = t.displayWidth;
-          let d = t.displayHeight;
-          let u = performance.now();
-          if (!r) {
-            if (p !== n || d !== o) {
-              n = p;
-              o = d;
-              l = u;
+    let generator = new win.MediaStreamTrackGenerator({ kind: "video" });
+    let canvas = new OffscreenCanvas(2, 2);
+    let ctx = canvas.getContext("2d", { alpha: false });
+    let startedAt = performance.now();
+    let sizeChangedAt = startedAt;
+    let width = 0;
+    let height = 0;
+    let settled = false;
+    return new Promise((resolve) => {
+      let resizer = new TransformStream({
+        transform(frame, controller) {
+          let frameWidth = frame.displayWidth;
+          let frameHeight = frame.displayHeight;
+          let now = performance.now();
+          if (!settled) {
+            if (frameWidth !== width || frameHeight !== height) {
+              width = frameWidth;
+              height = frameHeight;
+              sizeChangedAt = now;
             }
-            if (u - l < 500 && u - h < 3e3) {
-              return t.close();
+            if (now - sizeChangedAt < 500 && now - startedAt < 3e3) {
+              return frame.close();
             }
-            r = true;
-            s.width = n;
-            s.height = o;
-            c(i);
+            settled = true;
+            canvas.width = width;
+            canvas.height = height;
+            resolve(generator);
           }
-          if (p === n && d === o) {
-            return e.enqueue(t);
+          if (frameWidth === width && frameHeight === height) {
+            return controller.enqueue(frame);
           }
-          let f = Math.min(n / p, o / d);
-          a.fillRect(0, 0, n, o);
-          a.drawImage(t, (n - p * f) / 2, (o - d * f) / 2, p * f, d * f);
-          e.enqueue(new VideoFrame(s, { timestamp: t.timestamp }));
-          t.close();
+          let scale = Math.min(width / frameWidth, height / frameHeight);
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(
+            frame,
+            (width - frameWidth * scale) / 2,
+            (height - frameHeight * scale) / 2,
+            frameWidth * scale,
+            frameHeight * scale,
+          );
+          controller.enqueue(new VideoFrame(canvas, { timestamp: frame.timestamp }));
+          frame.close();
         },
-        flush: () => c(i),
+        flush: () => resolve(generator),
       });
-      new e.MediaStreamTrackProcessor({ track: t }).readable
-        .pipeThrough(p)
-        .pipeTo(i.writable)
-        .catch(() => c(i));
+      new win.MediaStreamTrackProcessor({ track: track }).readable
+        .pipeThrough(resizer)
+        .pipeTo(generator.writable)
+        .catch(() => resolve(generator));
     });
   }
   async function toggleRecording() {
@@ -1170,51 +1196,52 @@ function mount(root) {
     if (recordPending || !audio || !synthNode || typeof MediaRecorder == "undefined") {
       return;
     }
-    let t = RECORD_TYPES.find((t) => MediaRecorder.isTypeSupported(t));
-    if (!t) {
+    let mimeType = RECORD_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
+    if (!mimeType) {
       return;
     }
     recordPending = true;
     byId("reclbl").textContent = "share tab…";
-    let e = await captureTab();
-    let i = e != null ? e : byId("dash").captureStream(60).getVideoTracks()[0];
-    let s = await steadySize(i);
+    let tabTrack = await captureTab();
+    let sourceTrack =
+      tabTrack != null ? tabTrack : byId("dash").captureStream(60).getVideoTracks()[0];
+    let videoTrack = await steadySize(sourceTrack);
     recordPending = false;
-    if (!audio || !synthNode || i.readyState === "ended") {
-      i.stop();
+    if (!audio || !synthNode || sourceTrack.readyState === "ended") {
+      sourceTrack.stop();
       byId("reclbl").textContent = "record";
       return;
     }
     recordAudio = audio.createMediaStreamDestination();
     synthNode.connect(recordAudio);
-    let a = new MediaStream([s, ...recordAudio.stream.getAudioTracks()]);
-    i.onended = () => recorder?.stop();
-    let h = new MediaRecorder(a, {
-      mimeType: t,
+    let stream = new MediaStream([videoTrack, ...recordAudio.stream.getAudioTracks()]);
+    sourceTrack.onended = () => recorder?.stop();
+    let mediaRecorder = new MediaRecorder(stream, {
+      mimeType: mimeType,
       videoBitsPerSecond: 16e6,
       audioBitsPerSecond: 256e3,
     });
     recordChunks = [];
-    h.ondataavailable = (t) => {
-      if (t.data.size) {
-        recordChunks.push(t.data);
+    mediaRecorder.ondataavailable = (event) => {
+      if (event.data.size) {
+        recordChunks.push(event.data);
       }
     };
-    h.onstop = () => {
-      let e = t.startsWith("video/mp4") ? "mp4" : "webm";
-      let s = new Blob(recordChunks, { type: t.split(";")[0] });
-      let h = document.createElement("a");
-      h.href = URL.createObjectURL(s);
-      let n = car.name
+    mediaRecorder.onstop = () => {
+      let extension = mimeType.startsWith("video/mp4") ? "mp4" : "webm";
+      let blob = new Blob(recordChunks, { type: mimeType.split(";")[0] });
+      let link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      let slug = car.name
         .replace(/\(.*$/, "")
         .trim()
         .replace(/[^a-z0-9]+/gi, "-")
         .toLowerCase();
-      h.download = "revving-".concat(n, ".").concat(e);
-      h.click();
-      setTimeout(() => URL.revokeObjectURL(h.href), 1e4);
-      for (let t of [i, ...a.getTracks()]) {
-        t.stop();
+      link.download = "revving-".concat(slug, ".").concat(extension);
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1e4);
+      for (let track of [sourceTrack, ...stream.getTracks()]) {
+        track.stop();
       }
       if (synthNode) {
         synthNode.disconnect(recordAudio);
@@ -1224,13 +1251,13 @@ function mount(root) {
       byId("record").classList.remove("on");
       byId("reclbl").textContent = "record";
     };
-    h.start(1e3);
-    recorder = h;
+    mediaRecorder.start(1e3);
+    recorder = mediaRecorder;
     recordStart = performance.now();
     byId("record").classList.add("on");
     byId("record").title = "recording "
-      .concat(e ? "the tab" : "the dash only", " as ")
-      .concat(t, " (R to stop)");
+      .concat(tabTrack ? "the tab" : "the dash only", " as ")
+      .concat(mimeType, " (R to stop)");
   }
   byId("record").onclick = () => void toggleRecording();
   let volume = loadVolume();
@@ -1261,10 +1288,10 @@ function mount(root) {
       crankTimer = 3;
     }
   }
-  let onFirstKey = (t) => {
-    if (!(t.metaKey || t.ctrlKey || t.altKey)) {
-      t.preventDefault();
-      t.stopPropagation();
+  let onFirstKey = (event) => {
+    if (!(event.metaKey || event.ctrlKey || event.altKey)) {
+      event.preventDefault();
+      event.stopPropagation();
       begin();
     }
   };
@@ -1283,19 +1310,19 @@ function mount(root) {
   let drivingTime = 0;
   let lastFrame = performance.now();
   sendParams();
-  requestAnimationFrame(function t(e) {
+  requestAnimationFrame(function frame(timestamp) {
     if (disposed) {
       return;
     }
-    let i = Math.min(0.1, (e - lastFrame) / 1e3);
-    lastFrame = e;
-    for (let t = 0; t < 16; t++) {
-      flash[t] = Math.max(0, flash[t] - i / 0.12);
+    let dt = Math.min(0.1, (timestamp - lastFrame) / 1e3);
+    lastFrame = timestamp;
+    for (let i = 0; i < 16; i++) {
+      flash[i] = Math.max(0, flash[i] - dt / 0.12);
     }
     checkAudioClock();
-    updateControls(i);
-    (function (t) {
-      let i;
+    updateControls(dt);
+    (function (elapsed) {
+      let coach;
       if (analyser && spectrum) {
         analyser.getByteFrequencyData(spectrum);
       }
@@ -1318,98 +1345,98 @@ function mount(root) {
         denyFlash: shiftDenied,
         launch: launchArmed,
         tunnel: tunnel,
-        dt: t,
+        dt: elapsed,
       });
       if (state.gear === 0) {
         neutralPeakRpm = Math.max(neutralPeakRpm, state.rpm);
       }
-      i = "";
+      coach = "";
       if (audioReady) {
         if (state.running || !(state.rpm > 150) || controls.ignition) {
           if (state.running || !(crankTimer <= 0) || controls.starter) {
             if (state.running) {
               if (controls.gear === 0 && neutralPeakRpm < 0.6 * car.redline) {
-                i = "hold <kbd>W</kbd> to rev it";
+                coach = "hold <kbd>W</kbd> to rev it";
               } else {
                 if (controls.gear === 0) {
-                  i = "<kbd>E</kbd> first gear, then hold <kbd>W</kbd>";
+                  coach = "<kbd>E</kbd> first gear, then hold <kbd>W</kbd>";
                 } else {
                   if (!hasShiftedUp || state.speed < 8) {
-                    i = "<kbd>E</kbd> up &nbsp;<kbd>Q</kbd> down &nbsp;<kbd>S</kbd> brake";
+                    coach = "<kbd>E</kbd> up &nbsp;<kbd>Q</kbd> down &nbsp;<kbd>S</kbd> brake";
                   } else {
                     if (drivingTime < 6) {
-                      i =
+                      coach =
                         "<kbd>[</kbd><kbd>]</kbd> another engine &nbsp;<kbd>F</kbd> flyby &nbsp;<kbd>T</kbd> tunnel";
                     }
                   }
                 }
               }
             } else {
-              i = "<i>cranking…</i>";
+              coach = "<i>cranking…</i>";
             }
           } else {
-            i = "<kbd>Enter</kbd> start the engine";
+            coach = "<kbd>Enter</kbd> start the engine";
           }
         } else {
-          i = "<i>running down…</i>";
+          coach = "<i>running down…</i>";
         }
       } else {
-        i = "";
+        coach = "";
       }
       if (hasShiftedUp && state.speed >= 8) {
         drivingTime += 1 / 60;
       }
-      if (i !== coachHtml) {
-        coachHtml = i;
-        byId("coach").innerHTML = i;
-        byId("coach").dataset.pulse = i.includes("hold <kbd>W") ? "1" : "0";
+      if (coach !== coachHtml) {
+        coachHtml = coach;
+        byId("coach").innerHTML = coach;
+        byId("coach").dataset.pulse = coach.includes("hold <kbd>W") ? "1" : "0";
       }
-      for (let s of keyHints) {
-        let t = s.dataset.k;
+      for (let hint of keyHints) {
+        let hintKey = hint.dataset.k;
         if (
-          keys.has(t) ||
-          (t === "w" && controls.throttle > 0.05) ||
-          (t === "s" && controls.brake > 0.05) ||
-          (t === " " && keys.has(" "))
+          keys.has(hintKey) ||
+          (hintKey === "w" && controls.throttle > 0.05) ||
+          (hintKey === "s" && controls.brake > 0.05) ||
+          (hintKey === " " && keys.has(" "))
         ) {
-          s.dataset.down = "";
+          hint.dataset.down = "";
         } else {
-          delete s.dataset.down;
+          delete hint.dataset.down;
         }
       }
-      let s = [];
+      let status = [];
       if (controls.ignition) {
         if (controls.starter) {
-          s.push("cranking");
+          status.push("cranking");
         } else {
           if (audioReady && !state.running && state.rpm < 100 && crankTimer <= 0) {
-            s.push("stalled");
+            status.push("stalled");
           }
         }
       } else {
-        s.push("ignition off");
+        status.push("ignition off");
       }
       if (state.cut) {
-        s.push("rev limiter");
+        status.push("rev limiter");
       }
       if (shiftDenied > 0) {
-        s.push("downshift refused - would over-rev");
+        status.push("downshift refused - would over-rev");
       }
       if (state.scene === "flyby") {
-        s.push(
+        status.push(
           state.carX < 0
             ? "flyby - mic ".concat(Math.round(-state.carX), " m ahead")
             : "flyby - ".concat(Math.round(state.carX), " m past the mic (toggle Flyby to reset)"),
         );
       }
       if (state.scene === "oval") {
-        s.push("oval - lap ".concat(state.lap + 1));
+        status.push("oval - lap ".concat(state.lap + 1));
       }
       if (state.tc) {
-        s.push("traction control");
+        status.push("traction control");
       }
       if (state.wheelspin) {
-        s.push("wheelspin");
+        status.push("wheelspin");
       }
       if (
         Math.abs(state.slip) > 5 &&
@@ -1417,22 +1444,24 @@ function mount(root) {
         controls.gear > 0 &&
         !state.wheelspin
       ) {
-        s.push("clutch slipping ".concat(Math.round((60 * state.slip) / (2 * Math.PI)), " rpm"));
+        status.push(
+          "clutch slipping ".concat(Math.round((60 * state.slip) / (2 * Math.PI)), " rpm"),
+        );
       }
-      byId("status").textContent = s.join("  \xb7  ");
-    })(i);
+      byId("status").textContent = status.join("  \xb7  ");
+    })(dt);
     if (recorder) {
-      let t = Math.floor((e - recordStart) / 1e3);
+      let seconds = Math.floor((timestamp - recordStart) / 1e3);
       byId("reclbl").textContent = "rec "
-        .concat(Math.floor(t / 60), ":")
-        .concat(String(t % 60).padStart(2, "0"));
+        .concat(Math.floor(seconds / 60), ":")
+        .concat(String(seconds % 60).padStart(2, "0"));
     }
-    requestAnimationFrame(t);
+    requestAnimationFrame(frame);
   });
   return () => {
     disposed = true;
-    for (let t of cleanups) {
-      t();
+    for (let cleanup of cleanups) {
+      cleanup();
     }
     if (synthNode) {
       synthNode.disconnect();
